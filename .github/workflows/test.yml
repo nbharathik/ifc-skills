@@ -1,0 +1,48 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays, to notice when a new IfcOpenShell changes something
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: IfcOpenShell ${{ matrix.ifcopenshell }}, Python ${{ matrix.python }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.ifcopenshell == 'newest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.12"]
+        ifcopenshell: ["0.8.4.post1", "0.8.5", "0.9.0.post1", "newest"]
+        include:
+          - { os: ubuntu-latest, python: "3.10", ifcopenshell: "0.8.5" }
+          - { os: ubuntu-latest, python: "3.14", ifcopenshell: "0.9.0.post1" }
+          - { os: windows-latest, python: "3.12", ifcopenshell: "0.8.5" }
+          - { os: macos-latest, python: "3.12", ifcopenshell: "0.8.5" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install IfcOpenShell and its tools in the same version
+        run: |
+          python -m pip install -r tests/requirements.txt
+          tools="ifcpatch ifccsv ifcdiff ifc5d ifctester bcf-client"
+          if [ "${{ matrix.ifcopenshell }}" = "newest" ]; then
+            python -m pip install --upgrade ifcopenshell $tools
+          else
+            version="${{ matrix.ifcopenshell }}"
+            python -m pip install "ifcopenshell==$version" $(for tool in $tools; do echo "$tool==${version%.post*}"; done)
+          fi
+      - run: python -m pytest tests

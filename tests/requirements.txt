@@ -1,0 +1,11 @@
+# What the tests need besides IfcOpenShell itself. The tools below must have the
+# same version as IfcOpenShell, so install them like this:
+#
+#   python -m pip install ifcopenshell==0.8.5 -r tests/requirements.txt \
+#       ifcpatch==0.8.5 ifccsv==0.8.5 ifcdiff==0.8.5 ifc5d==0.8.5 ifctester==0.8.5 bcf-client==0.8.5
+numpy
+pytest
+networkx
+openpyxl
+pandas
+pyproj

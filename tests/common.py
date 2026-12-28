@@ -10,7 +10,9 @@ import tempfile
 
 with contextlib.redirect_stdout(io.StringIO()):  # IfcOpenShell prints a note when networkx is missing
     import ifcopenshell
+    import ifcopenshell.api.aggregate
     import ifcopenshell.api.material
+    import ifcopenshell.api.type
     import models
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -114,6 +116,24 @@ def drawn(b, cls, name, *solids, height=3.0, layers=None, at=None):
         layer.LayerThickness = layers * b.k
         api.assign_material(b.m, products=[element], type="IfcMaterialLayerSet", material=layer_set)
     return element
+
+
+def cut_cabinets(b, count=1, whole=False):
+    """Cabinets of 1 m3 with one type, which holds their shape, as exporters write furniture. Half of the first is
+    cut away by an opening. With whole=True the opening belongs to the assembly that this cabinet is part of."""
+    first = drawn(b, "IfcFurniture", "Cabinet 1", rectangle(0, 0, 1, 1), height=1.0)
+    kind = b.make("IfcFurnitureType", "Cabinet")
+    b.shape(kind, first.Representation.Representations[0])
+    first.Representation = None
+    more = [b.make("IfcFurniture", f"Cabinet {i + 1}", b.storey, models.matrix(2 * i)) for i in range(1, count)]
+    cabinets = [first, *more]
+    ifcopenshell.api.type.assign_type(b.m, related_objects=cabinets, relating_type=kind)
+    host = first
+    if whole:
+        host = b.make("IfcElementAssembly", "Kitchen", b.storey, models.matrix())
+        ifcopenshell.api.aggregate.assign_object(b.m, products=[first], relating_object=host)
+    b.opening(host, models.matrix(0.5, -0.5), 1, 2, 1)
+    return cabinets
 
 
 def bench(schema="IFC4", unit="mm"):

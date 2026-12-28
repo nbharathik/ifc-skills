@@ -339,15 +339,17 @@ bounding box is not a dimension for anything that is not a box.
   then `shape.geometry`. `create_shape(...).geometry` in one line fails on 0.8,
   because the shape is freed too early.
 - For more than a few elements use `ifcopenshell.geom.iterator(settings, model,
-  multiprocessing.cpu_count(), include=elements)`. With
-  `geometry_library="hybrid-cgal-simple-opencascade"` it is up to ten times faster,
-  and right for surface models with some faces turned round, where the default
-  engine gives a wrong volume.
+  multiprocessing.cpu_count(), include=elements)`. Without `use-world-coords` it can
+  give an element that has an opening twice, so store each result under `shape.id`.
+  With `geometry_library="hybrid-cgal-simple-opencascade"` it is up to ten times
+  faster, and right for surface models with some faces turned round, where the
+  default engine gives a wrong volume.
 - That faster engine cannot draw every solid, and says nothing. Where one element
   has such a solid (`IfcSweptDiskSolid`, `IfcRevolvedAreaSolid`, a curved
   `IfcAdvancedBrep`) next to plain ones, that solid is missing, or the plain ones
-  are there twice. Use it through `shapes()`, which you can copy from
-  `scripts/takeoff.py`: it gives every element to the engine that can draw it.
+  are there twice. An element that has an opening can come back empty. So use it
+  through `shapes()`, which you can copy from `scripts/takeoff.py`: it gives every
+  element to the engine that can draw it.
 - Set `settings.set("circle-segments", 64)` for the faster engine, or round shapes
   come out 2.5 % too small.
 - On 0.8, do not use `get_volume` for reinforcing bars. For those in a public Revit

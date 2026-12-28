@@ -81,16 +81,26 @@ def drawn_as(element):
     return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
 
 
+def has_opening(element):
+    """Whether something is cut out of the element, or out of a whole that it is part of."""
+    while element is not None:
+        if getattr(element, "HasOpenings", ()):
+            return True
+        element = element_util.get_aggregate(element)
+    return False
+
+
 def shapes(model, elements, settings):
     """The shape of every element that has one. Keep each in a variable while you read it.
 
-    The faster engine is also right on surface models that the default engine gets wrong. But next to a solid it
-    cannot draw, it leaves that solid out and says nothing. So the default engine gets the elements with other solids.
+    The faster engine is also right on surface models that the default engine gets wrong. But it says nothing when it
+    leaves out a solid that it cannot draw, or a whole element that has an opening. The default engine gets those.
     """
     groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
     for element in elements:
         if getattr(element, "Representation", None):
-            groups["opencascade" if drawn_as(element) - FAST else "hybrid-cgal-simple-opencascade"].append(element)
+            default = drawn_as(element) - FAST or has_opening(element)
+            groups["opencascade" if default else "hybrid-cgal-simple-opencascade"].append(element)
     for engine, group in groups.items():
         if group:
             iterator = ifcopenshell.geom.iterator(

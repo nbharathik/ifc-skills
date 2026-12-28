@@ -8,7 +8,8 @@ import sys
 import numpy as np
 import pytest
 from common import (
-    SCHEMAS, SKILLS, TEMP, add_ring, bench, build, drawn, house_file, named, program, quiet, rectangle, save,
+    SCHEMAS, SKILLS, TEMP, add_ring, bench, build, cut_cabinets, drawn, house_file, named, program, quiet, rectangle,
+    save,
 )
 
 import ifcopenshell
@@ -275,7 +276,8 @@ def test_compare_says_when_a_shape_is_only_drawn_in_another_way():
     assert [kept[when]["drawn_as"] for when in ("old", "new")] == ["IfcExtrudedAreaSolid", "IfcShellBasedSurfaceModel"]
     assert kept["old"]["size_m"] == kept["new"]["size_m"] == [4.0, 3.0, 0.2] and "volume_m3" not in kept["new"]
     assert cut["new"]["size_m"] == [4.0, 3.0, 0.1] and "drawn_as" not in cut["new"]
-    assert report["warnings"][0].startswith("1 of 2 changed shapes still fill the same box but are drawn in another way")
+    expected = "1 of 2 changed shapes still fill the same box but are drawn in another way"
+    assert report["warnings"][0].startswith(expected)
 
 
 def test_compare_does_not_lose_elements_that_share_a_globalid():
@@ -513,6 +515,17 @@ def test_takeoff_measures_every_solid_of_an_element():
     b.done()
     _, report = takeoff(save(b.m, "rail.ifc"), "IfcRailing")
     assert report["totals"]["measured Volume"]["total"] == pytest.approx(1.3, abs=0.002)
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["own opening", "opening of the whole"])
+@pytest.mark.parametrize("count", [1, 3])
+def test_takeoff_measures_elements_with_an_opening_and_a_shape_from_their_type(whole, count):
+    """The faster geometry engine gives nothing for such an element if it is the only one of its type."""
+    b = bench()
+    cut_cabinets(b, count, whole)
+    b.done()
+    _, report = takeoff(save(b.m, "cabinets.ifc"), "IfcFurniture")
+    assert report["totals"]["measured Volume"] == {"total": pytest.approx(count - 0.5), "from": count}
 
 
 def test_takeoff_counts_no_volume_for_open_shapes():

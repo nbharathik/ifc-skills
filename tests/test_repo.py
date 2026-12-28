@@ -119,8 +119,8 @@ def test_shape_helper_is_the_same_everywhere():
                 for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.Assign))
             }
             assert source.count(engine) == parts["shapes"].count(engine), path.name
-            for name in ("FAST", "drawn_as", "shapes"):
+            for name in ("FAST", "drawn_as", "has_opening", "shapes"):
                 copies[name].append(parts[name])
     assert {name: (len(all_), len(set(all_))) for name, all_ in copies.items()} == {
-        "FAST": (4, 1), "drawn_as": (4, 1), "shapes": (4, 1),
+        "FAST": (4, 1), "drawn_as": (4, 1), "has_opening": (4, 1), "shapes": (4, 1),
     }

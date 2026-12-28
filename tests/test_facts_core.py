@@ -12,7 +12,9 @@ import sys
 
 import numpy as np
 import pytest
-from common import TEMP, VERSION, add_ring, bench, build, drawn, house_file, named, quiet, rectangle, save, volumes
+from common import (
+    TEMP, VERSION, add_ring, bench, build, cut_cabinets, drawn, house_file, named, quiet, rectangle, save, volumes,
+)
 
 import ifcopenshell
 import ifcopenshell.api
@@ -130,6 +132,33 @@ def test_fast_engine_doubles_or_loses_solids_next_to_one_it_cannot_draw(threads,
     assert iterator.initialize()
     shape = iterator.get()
     assert shape_util.get_volume(shape.geometry) == pytest.approx(wrong, abs=0.005)
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["own opening", "opening of the whole"])
+@pytest.mark.parametrize("world, others, engine, given", [
+    (False, 0, FASTER, [0.0]),
+    (False, 1, FASTER, [0.0, 0.5]),
+    (False, 1, "opencascade", [0.5, 0.5]),
+    (False, 0, "opencascade", [0.5]),
+    (True, 0, FASTER, [0.5]),
+    (True, 1, FASTER, [0.5]),
+    (True, 1, "opencascade", [0.5]),
+])
+def test_iterator_loses_or_repeats_elements_with_an_opening(whole, world, others, engine, given):
+    """Only without use-world-coords, and only if the shape comes from a type. This is why the guide asks for world
+    coordinates, and why shapes() gives elements with openings to the default engine."""
+    b = bench()
+    cabinets = cut_cabinets(b, 1 + others, whole)
+    b.done()
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", world)
+    iterator = ifcopenshell.geom.iterator(settings, b.m, 2, include=cabinets[:1], geometry_library=engine)
+    found, more = [], iterator.initialize()
+    while more:
+        shape = iterator.get()
+        found.append(round(shape_util.get_volume(shape.geometry), 3) if shape.geometry.faces else 0.0)
+        more = iterator.next()
+    assert sorted(found) == given
 
 
 def test_default_engine_is_wrong_on_surface_models_with_faces_turned_round():

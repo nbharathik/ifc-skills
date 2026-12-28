@@ -79,11 +79,12 @@ def stored(element, factors):
         for each in definition if isinstance(definition, tuple) else (definition,):
             if not each.is_a("IfcElementQuantity"):
                 continue
+            set_name = each.Name or "a set without a name"
             for quantity in each.Quantities or ():  # nested, per-material quantities are not totals
                 kind = KINDS.get(quantity.is_a())
-                if kind and (standard(each.Name) or quantity.Name not in found):
+                if kind and quantity[3] is not None and (standard(set_name) or quantity.Name not in found):
                     factor = si_factor(quantity.Unit) if quantity.Unit else factors[kind]
-                    found[quantity.Name] = (quantity[3] * factor, UNITS[kind], each.Name)
+                    found[quantity.Name] = (quantity[3] * factor, UNITS[kind], set_name)
     return found
 
 
@@ -270,7 +271,8 @@ def check(quantities, shape, declared, where):
 def takeoff(path, ifc_class, by="type"):
     model = ifcopenshell.open(path)
     factors = {kind: si_factor(unit_util.get_project_unit(model, kind)) for kind in UNITS}
-    selected = [e for e in model.by_type(ifc_class) if not e.is_a("IfcFeatureElement")]
+    every = model.by_type(ifc_class)
+    selected = [e for e in every if not e.is_a("IfcFeatureElement")]
     ids = {e.id() for e in selected}  # not GlobalIds: some files use one of those twice
     quantities = {e.id(): stored(e, factors) for e in selected}
     shapes = measure(model, selected, quantities, factors["LENGTHUNIT"])
@@ -340,6 +342,9 @@ def takeoff(path, ifc_class, by="type"):
     for r in rows:
         groups[r[by]].append(r)
     notes = []
+    if len(every) > len(selected):
+        notes.append(f"{len(every) - len(selected)} openings and other features are left out, because they are cut out "
+                     "of another element or added to it")
     if inside:
         notes.append(f"{len(inside)} parts are left out because the element they belong to is counted")
     if empty:

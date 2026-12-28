@@ -2,6 +2,8 @@
 
 import csv
 import json
+import pathlib
+import re
 import subprocess
 import sys
 
@@ -563,6 +565,24 @@ def test_takeoff_counts_elements_that_share_a_globalid():
     rows, report = takeoff(save(model, "twice.ifc"), "IfcWall")
     assert len(rows) == facts["walls"] and report["totals"] == before["totals"]
     assert report["notes"] == ["2 elements share their GlobalId with another one, which IFC forbids; all are counted"]
+
+
+def test_takeoff_reads_sets_without_a_name_and_quantities_without_a_value():
+    model, _ = build("IFC4")
+    path = pathlib.Path(save(model, "odd-sets.ifc"))
+    text = re.sub(r"(=IFCELEMENTQUANTITY\('[^']*',[^,]*,)'[^']*'", r"\1$", path.read_text(encoding="utf-8"))
+    text = re.sub(r"(=IFCQUANTITYAREA\('NetSideArea',[^,]*,[^,]*,)[^,]*", r"\1$", text, count=1)
+    path.write_text(text, encoding="utf-8")
+    report = takeoff(str(path), "IfcWall")[1]
+    assert report["totals"]["stored GrossSideArea"]["from"] == 5 and report["totals"]["stored NetSideArea"]["from"] == 4
+    assert report["stored_in"] == {"a set without a name": 5}
+
+
+def test_takeoff_says_that_it_leaves_out_openings():
+    assert takeoff(house_file()[0], "IfcWall")[1]["notes"] == []
+    for cls, counts in (("IfcOpeningElement", False), ("IfcElement", True)):
+        report = takeoff(house_file()[0], cls)[1]
+        assert bool(report["elements"]) is counts and "openings and other features are left out" in report["notes"][0]
 
 
 def test_takeoff_writes_one_row_per_element():

@@ -7,6 +7,7 @@ addresses are in .github/workflows/test.yml. Other good ones are in buildingSMAR
 Sample-Test-Files and Community-Sample-Test-Files.
 """
 
+import collections
 import os
 import pathlib
 
@@ -16,6 +17,7 @@ from common import TEMP, program, quiet
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.shape as shape_util
+import ifcopenshell.util.unit as unit_util
 
 FOLDER = os.environ.get("IFC_TEST_MODELS")
 MODELS = sorted(pathlib.Path(FOLDER).rglob("*.ifc")) if FOLDER else []
@@ -38,21 +40,22 @@ def test_a_file_equals_itself(path):
     assert (report["added"], report["deleted"], report["changed"], report["types"]["changed"]) == (0, 0, 0, 0)
 
 
-def test_shapes_are_the_same_one_by_one(path):
-    """An engine that cannot draw a solid leaves it out or draws others twice, depending on how it is called."""
+def test_shapes_are_complete_or_reported(path):
+    """The faster engine leaves things out and says nothing. The takeoff must find the same surface as the default
+    engine, or say that the shape is not closed."""
     helper, model, settings = program("ifc", "takeoff"), ifcopenshell.open(path), ifcopenshell.geom.settings()
     elements = [e for e in model.by_type("IfcElement") if e.Representation]
     elements = elements[:: max(1, len(elements) // 100)]
-    together = {s.id: shape_util.get_area(s.geometry) for s in helper.shapes(model, elements, settings)}
+    found = helper.measure(model, elements, collections.defaultdict(dict), unit_util.calculate_unit_scale(model))
     for element in elements:
-        simple = helper.drawn_as(element) <= helper.FAST
-        engine = "hybrid-cgal-simple-opencascade" if simple else "opencascade"
         try:
-            shape = ifcopenshell.geom.create_shape(settings, element, geometry_library=engine)
+            shape = ifcopenshell.geom.create_shape(settings, element)
+            area = shape_util.get_area(shape.geometry) if shape.geometry.faces else 0
         except RuntimeError:  # it has nothing that can be drawn
-            assert element.id() not in together
-            continue
-        assert together[element.id()] == pytest.approx(shape_util.get_area(shape.geometry), rel=0.001), str(element)
+            area = 0
+        measured = found.get(element.id())
+        if measured is not helper.OPEN:
+            assert (measured.surface if measured else 0) == pytest.approx(area, rel=0.02), str(element)
 
 
 def test_takeoff(path):

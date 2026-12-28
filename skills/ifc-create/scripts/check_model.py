@@ -36,8 +36,8 @@ import ifcopenshell.util.unit as unit_util
 import ifcopenshell.validate
 
 FAST = {  # what the faster geometry engine draws right
-    "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
-    "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
+    "IfcExtrudedAreaSolid", "IfcFacetedBrep", "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet",
+    "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
 }
 # Sensible sizes in metres: (smallest, largest) for the thinnest side and for the height.
 SIZES = {
@@ -47,11 +47,30 @@ SIZES = {
 }
 
 
+def body(element):
+    """The representations that are drawn."""
+    every = element.Representation.Representations
+    return [r for r in every if r.RepresentationIdentifier == "Body"] or every
+
+
 def drawn_as(element):
     """What the body is made of, such as IfcExtrudedAreaSolid or IfcAdvancedBrep."""
-    every = element.Representation.Representations
-    body = [r for r in every if r.RepresentationIdentifier == "Body"] or every
-    return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
+    return {item.is_a() for r in body(element) for item in representation_util.resolve_base_items(r)}
+
+
+def solid_ids(items):
+    """The ids of all solids and surfaces. A shape names those that it consists of in `geometry.item_ids`."""
+    found = set()
+    for item in items:
+        if item.is_a("IfcMappedItem"):
+            found |= solid_ids(item.MappingSource.MappedRepresentation.Items)
+        elif item.is_a("IfcFaceBasedSurfaceModel"):
+            found |= solid_ids(item.FbsmFaces)
+        elif item.is_a("IfcShellBasedSurfaceModel"):
+            found |= solid_ids(item.SbsmBoundary)
+        else:
+            found.add(item.id())
+    return found
 
 
 def has_opening(element):
@@ -66,23 +85,29 @@ def has_opening(element):
 def shapes(model, elements, settings):
     """The shape of every element that has one. Keep each in a variable while you read it.
 
-    The faster engine is also right on surface models that the default engine gets wrong. But it says nothing when it
-    leaves out a solid that it cannot draw, or a whole element that has an opening. The default engine gets those.
+    The faster engine is also right on surface models that the default engine gets wrong. But it cuts no openings, and
+    it says nothing when it leaves out a solid. So the default engine draws every element that has an opening or a
+    solid that the faster one cannot draw, whether that is known before or only seen afterwards.
     """
-    groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
+    fast, default, drawn = [], [], set()
     for element in elements:
         if getattr(element, "Representation", None):
-            default = drawn_as(element) - FAST or has_opening(element)
-            groups["opencascade" if default else "hybrid-cgal-simple-opencascade"].append(element)
-    for engine, group in groups.items():
+            (default if drawn_as(element) - FAST or has_opening(element) else fast).append(element)
+    for engine, group in (("cgal-simple", fast), ("opencascade", default)):
         if group:
             iterator = ifcopenshell.geom.iterator(
                 settings, model, multiprocessing.cpu_count(), include=group, geometry_library=engine
             )
             more = iterator.initialize()
             while more:
-                yield iterator.get()
+                shape = iterator.get()
+                wanted = {i for r in body(model.by_id(shape.id)) for i in solid_ids(r.Items)}
+                if group is default or wanted <= set(shape.geometry.item_ids):
+                    drawn.add(shape.id)
+                    yield shape
                 more = iterator.next()
+        if group is fast:
+            default += [element for element in fast if element.id() not in drawn]
 
 
 def world_shapes(model, elements, openings=True):

@@ -110,7 +110,8 @@ def test_unit_helper_is_the_same_everywhere():
 
 def test_shape_helper_is_the_same_everywhere():
     """shapes() gives every element to the geometry engine that can draw it. Nothing else may use the faster one."""
-    engine, copies = "hybrid-cgal-simple-opencascade", collections.defaultdict(list)
+    engine, copies = "cgal", collections.defaultdict(list)
+    names = ("FAST", "body", "drawn_as", "solid_ids", "has_opening", "shapes")
     for path in PROGRAMS:
         source = path.read_text(encoding="utf-8")
         if engine in source:
@@ -119,8 +120,6 @@ def test_shape_helper_is_the_same_everywhere():
                 for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.Assign))
             }
             assert source.count(engine) == parts["shapes"].count(engine), path.name
-            for name in ("FAST", "drawn_as", "has_opening", "shapes"):
+            for name in names:
                 copies[name].append(parts[name])
-    assert {name: (len(all_), len(set(all_))) for name, all_ in copies.items()} == {
-        "FAST": (4, 1), "drawn_as": (4, 1), "has_opening": (4, 1), "shapes": (4, 1),
-    }
+    assert {name: (len(every), len(set(every))) for name, every in copies.items()} == dict.fromkeys(names, (4, 1))

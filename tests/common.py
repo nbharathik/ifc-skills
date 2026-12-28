@@ -118,6 +118,27 @@ def drawn(b, cls, name, *solids, height=3.0, layers=None, at=None):
     return element
 
 
+LEFTOVER = [(0, 0, 0), (3e-16, 0, 0.001), (5e-16, 0, 0.005), (0, 0, 0.006), (0, 0, 0.003)]  # a face without area
+
+
+def box(x, y, z):
+    """The sides of a box as polygons: the bottom, the top, then around."""
+    corners = [(*corner, level) for level in (0, z) for corner in rectangle(0, 0, x, y)]
+    sides = [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return [[corners[i] for i in side] for side in sides]
+
+
+def faces(b, polygons):
+    """An IfcFace for every polygon. Everything is in metres."""
+    entity = b.m.create_entity
+    points = {
+        corner: entity("IfcCartesianPoint", [float(v * b.k) for v in corner])
+        for corner in dict.fromkeys(corner for polygon in polygons for corner in polygon)
+    }
+    loops = [entity("IfcPolyLoop", [points[corner] for corner in polygon]) for polygon in polygons]
+    return [entity("IfcFace", [entity("IfcFaceOuterBound", loop, True)]) for loop in loops]
+
+
 def cut_cabinets(b, count=1, whole=False):
     """Cabinets of 1 m3 with one type, which holds their shape, as exporters write furniture. Half of the first is
     cut away by an opening. With whole=True the opening belongs to the assembly that this cabinet is part of."""
@@ -141,6 +162,56 @@ def bench(schema="IFC4", unit="mm"):
     b = quiet(models.Builder, schema, unit)
     b.storey = b.make("IfcBuildingStorey", "Ground", at=models.matrix())
     return b
+
+
+def make_odd(b, element, kind):
+    """Turn the last solid of an element, a cube of 1 m3, into one that the faster geometry engine cannot draw."""
+    entity, k, shape = b.m.create_entity, b.k, element.Representation.Representations[0]
+    point = lambda *xyz: entity("IfcCartesianPoint", [float(v * k) for v in xyz])
+    place = lambda *xyz: entity("IfcAxis2Placement3D", point(*xyz))
+    *others, solid = shape.Items
+    if kind == "revolved":
+        solid = add_ring(b, element)
+    elif kind == "swept along a line":
+        solid = entity("IfcSweptDiskSolid", entity("IfcPolyline", [point(0, 0, 0), point(0, 0, 1)]), 0.5 * k)
+    elif kind == "curved":
+        solid = round_column(b, 0.5, 1)
+    elif kind == "ellipse":
+        middle = entity("IfcAxis2Placement2D", point(0, 0))
+        solid.SweptArea = entity("IfcEllipseProfileDef", "AREA", None, middle, 0.5 * k, 0.25 * k)
+    elif kind == "cut by a plane":
+        above = entity("IfcHalfSpaceSolid", entity("IfcPlane", place(0, 0, 0.5)), False)
+        solid = entity("IfcBooleanClippingResult", "DIFFERENCE", solid, above)
+    else:
+        operator = {"two solids joined": "UNION", "where two solids meet": "INTERSECTION"}[kind]
+        other = entity("IfcExtrudedAreaSolid", solid.SweptArea, place(0.5, 0, 0), solid.ExtrudedDirection, solid.Depth)
+        solid = entity("IfcBooleanResult", operator, solid, other)
+    shape.Items = [*others, solid]
+
+
+def round_column(b, radius, height):
+    """An IfcAdvancedBrep with a curved side."""
+    entity, k = b.m.create_entity, b.k
+    point = lambda x, z: entity("IfcCartesianPoint", (float(x * k), 0.0, float(z * k)))
+    level = lambda z: entity("IfcAxis2Placement3D", point(0, z))
+    low, high = (entity("IfcVertexPoint", point(radius, z)) for z in (0, height))
+    foot, head = (
+        entity("IfcEdgeCurve", corner, corner, entity("IfcCircle", level(z), radius * k), True)
+        for corner, z in ((low, 0), (high, height))
+    )
+    up = entity("IfcVector", entity("IfcDirection", (0.0, 0.0, 1.0)), 1.0)
+    seam = entity("IfcEdgeCurve", low, high, entity("IfcLine", point(radius, 0), up), True)
+
+    def face(surface, same_side, *edges):
+        loop = entity("IfcEdgeLoop", [entity("IfcOrientedEdge", None, None, *edge) for edge in edges])
+        return entity("IfcAdvancedFace", [entity("IfcFaceOuterBound", loop, True)], surface, same_side)
+
+    return entity("IfcAdvancedBrep", entity("IfcClosedShell", [
+        face(entity("IfcPlane", level(0)), False, (foot, False)),
+        face(entity("IfcPlane", level(height)), True, (head, True)),
+        face(entity("IfcCylindricalSurface", level(0), radius * k), True,
+             (foot, True), (seam, True), (head, False), (seam, False)),
+    ]))
 
 
 def add_ring(b, element, radians=1.5):

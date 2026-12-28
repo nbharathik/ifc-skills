@@ -7,11 +7,12 @@ import re
 import subprocess
 import sys
 
+import models
 import numpy as np
 import pytest
 from common import (
-    SCHEMAS, SKILLS, TEMP, add_ring, bench, build, cut_cabinets, drawn, house_file, named, program, quiet, rectangle,
-    save,
+    LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, cut_cabinets, drawn, faces, house_file, make_odd,
+    named, program, quiet, rectangle, save,
 )
 
 import ifcopenshell
@@ -197,8 +198,6 @@ def test_compare_trusts_the_definition_more_than_the_mesh(monkeypatch):
 
 def test_compare_sees_an_opening_that_belongs_to_the_whole():
     """The wall has no shape of its own, only its parts do. Its opening cuts them."""
-    import models
-
     b = bench()
     whole = b.make("IfcWall", "Whole", b.storey, models.matrix())
     parts = [drawn(b, "IfcBuildingElementPart", f"Layer {i}", rectangle(0, i / 10, 5, i / 10 + 0.1)) for i in range(2)]
@@ -256,22 +255,28 @@ def test_compare_sees_a_change_in_the_curved_part_of_a_shape():
     ]
 
 
+def test_compare_finds_bodies_that_the_faster_engine_drops():
+    """In world coordinates that engine drops a whole body for a face without area. Nothing else has changed here."""
+    b = bench()
+    basin = drawn(b, "IfcFurniture", "Basin", rectangle(5, 0, 6, 1), at=models.matrix(25.2, 16.5))
+    shell = b.m.create_entity("IfcClosedShell", faces(b, [*box(1, 1, 1), LEFTOVER]))
+    body = basin.Representation.Representations[0]
+    body.Items = [*body.Items, b.m.create_entity("IfcFacetedBrep", shell)]
+    b.done()
+    old = save(b.m, "leftover.ifc")
+    shell.CfsFaces = shell.CfsFaces[:-1]
+    assert compare(old, save(b.m, "clean.ifc"))["changed"] == 0
+
+
 def test_compare_says_when_a_shape_is_only_drawn_in_another_way():
     """An exporter that writes faces instead of solids changes every shape, but not the design."""
     b = bench()
     slabs = [drawn(b, "IfcSlab", name, rectangle(0, 0, 4, 3), height=0.2) for name in ("Kept", "Cut")]
     b.done()
     old = save(b.m, "solids.ifc")
-    entity, k = b.m.create_entity, b.k
-    corners = [
-        entity("IfcCartesianPoint", [float(v * k) for v in (*p, z)]) for z in (0, 0.2) for p in rectangle(0, 0, 4, 3)
-    ]
-    sides = [(3, 2, 1, 0), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]  # and no top: a changed surface
-    faces = [entity("IfcFace", [entity("IfcFaceOuterBound", entity("IfcPolyLoop", [corners[i] for i in side]), True)])
-             for side in sides]
-    slabs[0].Representation.Representations[0].Items = [
-        entity("IfcShellBasedSurfaceModel", [entity("IfcOpenShell", faces)])
-    ]
+    bottom, _, *around = box(4, 3, 0.2)  # without the top the surface is another one too
+    shell = b.m.create_entity("IfcOpenShell", faces(b, [bottom, *around]))
+    slabs[0].Representation.Representations[0].Items = [b.m.create_entity("IfcShellBasedSurfaceModel", [shell])]
     slabs[1].Representation.Representations[0].Items[0].Depth *= 0.5
     report = compare(old, save(b.m, "faces.ifc"))
     kept, cut = sorted((i["changes"][0] for i in report["changed_items"]), key=lambda c: "drawn_as" not in c["new"])
@@ -393,8 +398,6 @@ def test_takeoff_flags_impossible_numbers():
 
 
 def test_takeoff_does_not_count_parts_twice():
-    import models
-
     b = quiet(models.Builder, "IFC4", "mm")
     storey = b.make("IfcBuildingStorey", "Ground", at=models.matrix())
     whole = b.wall("Whole", storey, models.matrix(), 5.0, 0.2)
@@ -511,12 +514,20 @@ def test_takeoff_measures_reinforcing_bars():
     assert report["notes"] == ["no stored quantities: every number here was measured from the shapes"]
 
 
-def test_takeoff_measures_every_solid_of_an_element():
+@pytest.mark.parametrize("processors", [1, 4])
+@pytest.mark.parametrize("kind, volume", [
+    ("revolved", 0.3), ("swept along a line", np.pi / 4), ("curved", np.pi / 4), ("ellipse", np.pi / 8),
+    ("cut by a plane", 0.5), ("two solids joined", 1.5), ("where two solids meet", 0.5),
+])
+def test_takeoff_measures_solids_that_the_faster_engine_cannot_draw(kind, volume, processors, monkeypatch):
+    """On their own and next to a plain cube of 1 m3. The number must not depend on the computer either."""
+    monkeypatch.setattr("multiprocessing.cpu_count", lambda: processors)
     b = bench()
-    add_ring(b, drawn(b, "IfcRailing", "Rail", rectangle(0, 0, 1, 1), height=1.0))
+    for cubes in ([], [rectangle(5, 0, 6, 1)]):
+        make_odd(b, drawn(b, "IfcRailing", kind, *cubes, rectangle(0, 0, 1, 1), height=1.0), kind)
     b.done()
-    _, report = takeoff(save(b.m, "rail.ifc"), "IfcRailing")
-    assert report["totals"]["measured Volume"]["total"] == pytest.approx(1.3, abs=0.002)
+    rows, _ = takeoff(save(b.m, "odd.ifc"), "IfcRailing")
+    assert [r["measured Volume"] for r in rows] == [pytest.approx(v, rel=0.005) for v in (volume, volume + 1)]
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["own opening", "opening of the whole"])
@@ -534,19 +545,10 @@ def test_takeoff_counts_no_volume_for_open_shapes():
     """A tube without ends encloses nothing, and neither does terrain. A sum over triangles gives a number for both."""
     b = bench()
     drawn(b, "IfcBuildingElementProxy", "solid", rectangle(0, 0, 1, 1), height=1.0)
-    ring = [(0, 0), (1, 0), (1, 1), (0, 1)]
-    shapes = {
-        "tube": [[(*ring[i], 0), (*ring[(i + 1) % 4], 0), (*ring[(i + 1) % 4], 1), (*ring[i], 1)] for i in range(4)],
-        "terrain": [[(0, 0, 5), (9, 0, 6), (9, 9, 7)], [(0, 0, 5), (9, 9, 7), (0, 9, 8)]],
-    }
-    for name, polygons in shapes.items():
-        faces = [
-            b.m.create_entity("IfcFace", [b.m.create_entity("IfcFaceOuterBound", b.m.create_entity("IfcPolyLoop", [
-                b.m.create_entity("IfcCartesianPoint", [float(v * b.k) for v in point]) for point in polygon
-            ]), True)])
-            for polygon in polygons
-        ]
-        surface = b.m.create_entity("IfcShellBasedSurfaceModel", [b.m.create_entity("IfcOpenShell", faces)])
+    terrain = [[(0, 0, 5), (9, 0, 6), (9, 9, 7)], [(0, 0, 5), (9, 9, 7), (0, 9, 8)]]
+    for name, polygons in (("tube", box(1, 1, 1)[2:]), ("terrain", terrain)):
+        shell = b.m.create_entity("IfcOpenShell", faces(b, polygons))
+        surface = b.m.create_entity("IfcShellBasedSurfaceModel", [shell])
         b.shape(
             b.make("IfcBuildingElementProxy", name, b.storey, np.eye(4)),
             b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [surface]),

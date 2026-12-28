@@ -341,17 +341,21 @@ bounding box is not a dimension for anything that is not a box.
 - For more than a few elements use `ifcopenshell.geom.iterator(settings, model,
   multiprocessing.cpu_count(), include=elements)`. Without `use-world-coords` it can
   give an element that has an opening twice, so store each result under `shape.id`.
-  With `geometry_library="hybrid-cgal-simple-opencascade"` it is up to ten times
-  faster, and right for surface models with some faces turned round, where the
-  default engine gives a wrong volume.
-- That faster engine cannot draw every solid, and says nothing. Where one element
-  has such a solid (`IfcSweptDiskSolid`, `IfcRevolvedAreaSolid`, a curved
-  `IfcAdvancedBrep`) next to plain ones, that solid is missing, or the plain ones
-  are there twice. An element that has an opening can come back empty. So use it
-  through `shapes()`, which you can copy from `scripts/takeoff.py`: it gives every
-  element to the engine that can draw it.
-- Set `settings.set("circle-segments", 64)` for the faster engine, or round shapes
-  come out 2.5 % too small.
+- `geometry_library="cgal-simple"` makes it up to ten times faster, and right for
+  surface models with some faces turned round, where the default engine gives a wrong
+  volume. But this engine cannot draw everything, and says nothing. A solid that is
+  revolved, swept along a line, curved (`IfcAdvancedBrep`) or cut by a plane is
+  missing, and an element that has an opening comes back empty. In world coordinates
+  it also drops a whole body for one face without area, as exporters leave them behind.
+  The mixed engine `hybrid-cgal-simple-opencascade` does not solve this: next to a
+  plain solid such a solid is still missing, or the plain one is there twice.
+- So use the faster engine only through `shapes(model, elements, settings)` in
+  `scripts/takeoff.py`, which gives every element to the engine that can draw it.
+  Import it, or copy it with the functions it calls. Set
+  `settings.set("circle-segments", 64)`, or round shapes come out up to 4 % too small.
+- Both engines can lose single faces of an element. The surface then has a hole, and
+  `scripts/takeoff.py` counts no volume for it. No engine knows the thickness of an
+  `IfcCenterLineProfileDef`: its volume is wrong.
 - On 0.8, do not use `get_volume` for reinforcing bars. For those in a public Revit
   file it gave 0.1 to 13 times the true volume, because one end of every bar faces
   the wrong way. It also gives a number for terrain and other surfaces that are not

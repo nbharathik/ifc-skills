@@ -10,10 +10,12 @@ import os
 import subprocess
 import sys
 
+import models
 import numpy as np
 import pytest
 from common import (
-    TEMP, VERSION, add_ring, bench, build, cut_cabinets, drawn, house_file, named, quiet, rectangle, save, volumes,
+    LEFTOVER, TEMP, VERSION, bench, box, build, cut_cabinets, drawn, faces, house_file, make_odd, named, quiet,
+    rectangle, save, volumes,
 )
 
 import ifcopenshell
@@ -31,7 +33,7 @@ import ifcopenshell.validate
 
 api = ifcopenshell.api
 OLD = VERSION < (0, 9, 0)
-FASTER = "hybrid-cgal-simple-opencascade"
+FASTER, MIXED = "cgal-simple", "hybrid-cgal-simple-opencascade"  # geometry engines
 
 
 def empty(schema="IFC4"):
@@ -45,6 +47,19 @@ def python(code):
     return subprocess.run(
         [sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, encoding="utf-8"
     )
+
+
+def iterate(model, element, engine, threads=2, world=True, measure=shape_util.get_volume):
+    """What the iterator gives for one element: one number for each shape, 0.0 if it is empty."""
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", world)
+    iterator = ifcopenshell.geom.iterator(settings, model, threads, include=[element], geometry_library=engine)
+    found, more = [], iterator.initialize()
+    while more:
+        shape = iterator.get()
+        found.append(round(float(measure(shape.geometry)), 3) if shape.geometry.faces else 0.0)
+        more = iterator.next()
+    return sorted(found)
 
 
 def recipe(model, name, *arguments):
@@ -112,86 +127,116 @@ print(sorted(element_util.get_psets(wall)))""")
 
 
 def test_fast_engine_gives_the_same_shapes():
-    model, facts = build()
-    elements = [e for e in model.by_type("IfcElement") if e.Representation]
+    model, _ = build()
+    elements = [e for e in model.by_type("IfcElement") if e.Representation and not getattr(e, "HasOpenings", ())]
     normal = volumes(model, elements)
-    fast = volumes(model, elements, {"circle-segments": 64}, geometry_library="hybrid-cgal-simple-opencascade")
+    fast = volumes(model, elements, {"circle-segments": 64}, geometry_library=FASTER)
     assert len(normal) == len(elements) and normal.keys() == fast.keys()
     for guid in normal:
         assert fast[guid][0] == pytest.approx(normal[guid][0], rel=0.01) and np.allclose(
             fast[guid][1], normal[guid][1], atol=2e-3
         )
-    duct, true = facts["guids"]["duct1"], np.pi * 0.1**2 * 2.0
-    coarse = volumes(
-        model, [model.by_guid(duct)], {"circle-segments": 16}, geometry_library="hybrid-cgal-simple-opencascade"
-    )
-    assert coarse[duct][0] == pytest.approx(true * 0.9745, rel=1e-3) and fast[duct][0] == pytest.approx(true, rel=2e-3)
 
 
-@pytest.mark.parametrize("threads, wrong", [(1, 2.3), (2, 1.0), (4, 1.0)])
-def test_fast_engine_doubles_or_loses_solids_next_to_one_it_cannot_draw(threads, wrong):
-    """A cube of 1 m3 and a revolved part of 0.3 m3: with one thread the cube is there twice, with more the revolved
-    part is missing. This is why the programs have shapes()."""
+@pytest.mark.parametrize("radius, missing", [(0.01, 0.0255 if OLD else 0.0385), (0.1, 0.0255 if OLD else 0.0124)])
+def test_fast_engine_makes_round_shapes_too_small(radius, missing):
+    """From 0.9 on, the number of corners depends on the radius."""
     b = bench()
-    element = drawn(b, "IfcBuildingElementProxy", "Mixed", rectangle(0, 0, 1, 1), height=1.0)
-    add_ring(b, element)
+    rod = drawn(b, "IfcMember", "Rod", rectangle(0, 0, 1, 1), height=1.0)
+    middle = b.m.create_entity("IfcAxis2Placement2D", b.m.create_entity("IfcCartesianPoint", (0.0, 0.0)))
+    circle = b.m.create_entity("IfcCircleProfileDef", "AREA", None, middle, radius * b.k)
+    rod.Representation.Representations[0].Items[0].SweptArea = circle
     b.done()
-    assert volumes(b.m, [element])[element.GlobalId][0] == pytest.approx(1.3, abs=0.005)
-    assert volumes(b.m, [element], geometry_library=FASTER)[element.GlobalId][0] == pytest.approx(2.3, abs=0.005)
-    settings = ifcopenshell.geom.settings()
-    iterator = ifcopenshell.geom.iterator(settings, b.m, threads, include=[element], geometry_library=FASTER)
-    assert iterator.initialize()
-    shape = iterator.get()
-    assert shape_util.get_volume(shape.geometry) == pytest.approx(wrong, abs=0.005)
+    default, finer = (
+        volumes(b.m, [rod], options, geometry_library=FASTER)[rod.GlobalId][0] / (np.pi * radius**2)
+        for options in ({}, {"circle-segments": 64})
+    )
+    assert default == pytest.approx(1 - missing, abs=2e-4) and finer == pytest.approx(1, abs=2e-3)
+
+
+@pytest.mark.parametrize("kind", ["revolved", "swept along a line", "curved", "cut by a plane"])
+def test_faster_engines_lose_or_repeat_solids(kind):
+    """The faster engine leaves out a solid that it cannot draw. So does the mixed one next to a plain solid, here a
+    cube of 6 m2, or with one thread it draws the plain one twice. This is why the programs have shapes()."""
+    b, other = bench(), rectangle(5, 0, 6, 1)
+    alone, beside = (
+        drawn(b, "IfcBuildingElementProxy", kind, *cubes, rectangle(0, 0, 1, 1), height=1.0) for cubes in ([], [other])
+    )
+    make_odd(b, alone, kind)
+    make_odd(b, beside, kind)
+    b.done()
+    areas = lambda element, engine: [
+        iterate(b.m, element, engine, threads, measure=shape_util.get_area) for threads in (1, 2, 4)
+    ]
+    (odd,), *_ = areas(alone, "opencascade")
+    about = lambda *each: [[pytest.approx(area, abs=0.002)] for area in each]
+    assert areas(alone, MIXED) == about(odd, odd, odd) and areas(alone, FASTER) == [[], [], []]
+    assert areas(beside, "opencascade") == about(6 + odd, 6 + odd, 6 + odd)
+    assert areas(beside, FASTER) == about(6, 6, 6) and areas(beside, MIXED) == about(12 + odd, 6, 6)
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["own opening", "opening of the whole"])
 @pytest.mark.parametrize("world, others, engine, given", [
     (False, 0, FASTER, [0.0]),
-    (False, 1, FASTER, [0.0, 0.5]),
-    (False, 1, "opencascade", [0.5, 0.5]),
+    (False, 0, MIXED, [0.0]),
     (False, 0, "opencascade", [0.5]),
-    (True, 0, FASTER, [0.5]),
-    (True, 1, FASTER, [0.5]),
+    (False, 1, FASTER, [0.0, 0.0]),
+    (False, 1, MIXED, [0.0, 0.5]),
+    (False, 1, "opencascade", [0.5, 0.5]),
+    (True, 1, FASTER, [0.0]),
+    (True, 1, MIXED, [0.5]),
     (True, 1, "opencascade", [0.5]),
 ])
 def test_iterator_loses_or_repeats_elements_with_an_opening(whole, world, others, engine, given):
-    """Only without use-world-coords, and only if the shape comes from a type. This is why the guide asks for world
-    coordinates, and why shapes() gives elements with openings to the default engine."""
+    """The faster engine always gives an empty shape. The others are wrong only without use-world-coords, and only if
+    the shape comes from a type. This is why the guide asks for world coordinates, and why shapes() gives elements
+    with openings to the default engine."""
     b = bench()
     cabinets = cut_cabinets(b, 1 + others, whole)
     b.done()
-    settings = ifcopenshell.geom.settings()
-    settings.set("use-world-coords", world)
-    iterator = ifcopenshell.geom.iterator(settings, b.m, 2, include=cabinets[:1], geometry_library=engine)
-    found, more = [], iterator.initialize()
-    while more:
-        shape = iterator.get()
-        found.append(round(shape_util.get_volume(shape.geometry), 3) if shape.geometry.faces else 0.0)
-        more = iterator.next()
-    assert sorted(found) == given
+    assert iterate(b.m, cabinets[0], engine, world=world) == given
+
+
+@pytest.mark.parametrize("engine, world, area", [
+    (FASTER, False, 6), (FASTER, True, 0), (MIXED, True, 0), ("opencascade", True, 6),
+])
+def test_faster_engines_drop_a_body_that_has_a_face_without_area(engine, world, area):
+    """Exporters leave such faces behind: all corners lie on one line, but for a rounding error."""
+    b = bench()
+    cube = drawn(b, "IfcBuildingElementProxy", "Cube", rectangle(0, 0, 1, 1), at=models.matrix(25.2, 16.5))
+    shell = b.m.create_entity("IfcClosedShell", faces(b, [*box(1, 1, 1), LEFTOVER]))
+    cube.Representation.Representations[0].Items = [b.m.create_entity("IfcFacetedBrep", shell)]
+    b.done()
+    assert iterate(b.m, cube, engine, world=world, measure=shape_util.get_area) == [area]
 
 
 def test_default_engine_is_wrong_on_surface_models_with_faces_turned_round():
     b = bench()
-    corners = [
-        b.m.create_entity("IfcCartesianPoint", [float(v * b.k) for v in (x, y, z)])
-        for z in (0, 1) for x, y in rectangle(0, 0, 1, 1)
-    ]
-    sides = [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-    sides[1] = sides[1][::-1]  # the top
-    faces = [
-        b.m.create_entity("IfcFace", [b.m.create_entity(
-            "IfcFaceOuterBound", b.m.create_entity("IfcPolyLoop", [corners[i] for i in side]), True
-        )])
-        for side in sides
-    ]
-    surface = b.m.create_entity("IfcFaceBasedSurfaceModel", [b.m.create_entity("IfcConnectedFaceSet", faces)])
+    bottom, top, *around = box(1, 1, 1)
+    shell = b.m.create_entity("IfcConnectedFaceSet", faces(b, [bottom, top[::-1], *around]))
+    surface = b.m.create_entity("IfcFaceBasedSurfaceModel", [shell])
     cube = b.make("IfcBuildingElementProxy", "Cube", b.storey, np.eye(4))
     b.shape(cube, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [surface]))
     b.done()
     default, fast = (volumes(b.m, [cube], **k)[cube.GlobalId][0] for k in ({}, {"geometry_library": FASTER}))
     assert (default, fast) == (pytest.approx(1 / 3), pytest.approx(1.0))
+
+
+@pytest.mark.parametrize("engine", [FASTER, MIXED, "opencascade"])
+def test_no_engine_knows_the_thickness_of_a_centre_line(engine):
+    """A sheet of 1 m by 1 m, bent along the middle: the thickness changes nothing."""
+    given = set()
+    for thickness in (0.01, 0.1):
+        b = bench()
+        sheet = drawn(b, "IfcMember", "Angle", rectangle(0, 0, 1, 1), height=1.0)
+        line = b.m.create_entity("IfcPolyline", [
+            b.m.create_entity("IfcCartesianPoint", (x * b.k, y * b.k)) for x, y in ((0.0, 0.5), (0.0, 0.0), (0.5, 0.0))
+        ])
+        profile = b.m.create_entity("IfcCenterLineProfileDef", "AREA", None, line, thickness * b.k)
+        sheet.Representation.Representations[0].Items[0].SweptArea = profile
+        b.done()
+        given.add(iterate(b.m, sheet, engine)[0])
+    assert len(given) == 1
 
 
 def test_by_type_returns_a_list_or_a_tuple():
@@ -464,8 +509,6 @@ def test_split_by_storey_loses_walls_with_openings():
 
 
 def test_extract_elements_on_08_changes_shapes_and_moves_the_model():
-    import models
-
     model, _ = build()
     first = named(model, "Column C1")  # its profile is called 300x300
     b = models.Builder.__new__(models.Builder)

@@ -19,6 +19,7 @@ import ifcopenshell.api.classification
 import ifcopenshell.api.geometry
 import ifcopenshell.api.owner
 import ifcopenshell.api.pset
+import ifcopenshell.util.element as element_util
 import ifcopenshell.validate
 
 api = ifcopenshell.api
@@ -407,6 +408,101 @@ def test_anonymise_removes_everything_personal_and_nothing_else(schema):
     assert schema_issues(target) == schema_issues(source) == 0
 
 
+def note(model, element, **properties):
+    """Add a property set. A second call for the same element adds to it."""
+    pset = element_util.get_pset(element, "Notes", should_inherit=False)
+    pset = model.by_id(pset["id"]) if pset else api.pset.add_pset(model, product=element, name="Notes")
+    api.pset.edit_pset(model, pset=pset, properties=properties)
+
+
+@pytest.mark.parametrize("schema", SCHEMAS)
+def test_anonymise_is_never_silent(schema):
+    """What it cannot replace safely, such as a short name or a coordinate in a property, it has to mention."""
+    model, _ = build(schema)
+    person, office = model.by_type("IfcPerson")[0], model.by_type("IfcOrganization")[0]
+    person.FamilyName, person.GivenName, office.Name = "Ott", "Eva", "Nordbau Ingenieure GmbH"
+    site, building, wall = model.by_type("IfcSite")[0], model.by_type("IfcBuilding")[0], model.by_type("IfcWall")[0]
+    site.SiteAddress = model.create_entity("IfcPostalAddress", Town="Rostock", PostalCode="18055")
+    number = lambda kind, value: model.create_entity(kind, value)
+    known = {
+        "Verfasser": "K. Petersen",
+        "Project Number": "2026-0417",
+        "PLZ": number("IfcInteger", 18055),
+        "Rechtswert": number("IfcReal", 312700.25),
+        "Hochwert": number("IfcLengthMeasure", 5997310.5),
+    }
+    note(model, site, **known)
+    note(model, building, Lage="Am Kanal 5")
+    note(model, wall, Verfasser="H. Jansen", Flurstueck="Warnow 12/7", Latitude=number("IfcReal", 54.125))
+    note(model, wall, Bemerkung="Ott fragen, 18055, (0381) 498-1234, Statik von Nordbau")
+    model.by_type("IfcSlab")[0].Description = "wie bei Hansen"
+    report = program("ifc-anonymise", "anonymise").clean(save(model, "hints.ifc"), str(TEMP / "hints-clean.ifc"))
+
+    clean = ifcopenshell.open(report["written"])
+    notes = element_util.get_pset(clean.by_type("IfcSite")[0], "Notes")
+    assert {name: notes[name] for name in known} == dict.fromkeys(known, "removed"), "on the site also the numbers go"
+    texts, said = " ".join(map(str, clean)), json.dumps(report["you_decide"], ensure_ascii=False).casefold()
+    left = ("Ott", "18055", "(0381) 498-1234", "Nordbau", "H. Jansen", "Warnow 12/7", "54.125", "Am Kanal 5", "Hansen")
+    for secret in left:
+        assert secret in texts and secret.casefold() in said, secret
+    for secret in ("Nordbau Ingenieure", "Rostock", "K. Petersen", "2026-0417", "312700.25", "5997310.5"):
+        assert secret not in texts, secret
+    assert "Bemerkung" in report["names_of_other_text_properties"]
+    assert report["result"].startswith("0 of ") and "A person still has to look at" in report["result"]
+    assert schema_issues(report["written"]) == 0
+
+
+def test_anonymise_notices_shapes_at_map_coordinates():
+    model, _ = build()
+    run = program("ifc-anonymise", "anonymise").clean
+    label = "the shapes themselves sit at map coordinates"
+    assert label not in run(save(model, "near.ifc"), str(TEMP / "near-clean.ifc"))["you_decide"]
+    corner = [312_700_000.0, 5_997_300_000.0, 0.0]  # in mm, inside the shape: the placement stays at the origin
+    points = model.create_entity("IfcCartesianPointList3D", [corner, [corner[0] + 1000, corner[1], 0.0], [0.0, 0.0, 0.0]])
+    mesh = model.create_entity("IfcTriangulatedFaceSet", Coordinates=points, CoordIndex=[(1, 2, 3)])
+    body = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+    shape = model.create_entity("IfcShapeRepresentation", body, "Body", "Tessellation", [mesh])
+    api.geometry.assign_representation(model, product=model.by_type("IfcSite")[0], representation=shape)
+    report = run(save(model, "far.ifc"), str(TEMP / "far-clean.ifc"))
+    assert report["you_decide"][label]["most_common"][0]["value"] == "up to 5,997,300 m from the origin"
+
+
+def test_anonymise_leaves_ordinary_words_and_the_software_alone():
+    model, _ = build()
+    application, maker = model.by_type("IfcApplication")[0], api.owner.add_organisation(model, name="Planwerk Software")
+    application.ApplicationFullName, application.ApplicationDeveloper = "Planwerk 2026", maker
+    model.by_type("IfcPerson")[0].FamilyName = "Weiß"
+    model.by_type("IfcBuilding")[0].Name = "Office Building"
+    note(model, model.by_type("IfcProject")[0], Bauherr="Planwerk", Projektstatus="Projektstatus")
+    note(model, model.by_type("IfcWall")[0], Farbe="Putz Weiß", Nutzung="Office Building", Quelle="Planwerk, WEISS")
+    source, run = save(model, "ordinary.ifc"), program("ifc-anonymise", "anonymise").clean
+
+    def notes(report, cls):
+        clean = ifcopenshell.open(report["written"])  # a name of its own: 0.9.0 forgets elements of a closed model
+        return element_util.get_pset(clean.by_type(cls)[0], "Notes")
+
+    report = run(source, str(TEMP / "ordinary-1.ifc"))
+    wall, project = notes(report, "IfcWall"), notes(report, "IfcProject")
+    assert (wall["Farbe"], wall["Nutzung"], wall["Quelle"]) == ("Putz removed", "Office Building", "Planwerk, removed")
+    assert (project["Bauherr"], project["Projektstatus"]) == ("removed", "Projektstatus"), "the second is a template"
+    assert "planwerk" in json.dumps(report["you_decide"]), "the client has the same name as the software"
+    assert report["also_replaced_elsewhere"] == {"Weiß": 1, "WEISS": 1}, "so that a person can see it was a colour"
+    assert report["software_stays"] == ["Planwerk 2026", "Planwerk Software"]
+
+    report = run(source, str(TEMP / "ordinary-2.ifc"), terms=["Weiß=Weiß"])  # the way to say: leave this word alone
+    assert notes(report, "IfcWall")["Farbe"] == "Putz Weiß" and report["still_present"] == {}
+
+
+def test_anonymise_says_when_an_option_did_nothing():
+    source, run = secret_house("IFC4"), program("ifc-anonymise", "anonymise").clean
+    options = dict(terms=["Hafenstraße 12", "Lindnr"], properties=["Bauherr", "Bauher"])
+    report = run(source, str(TEMP / "options.ifc"), **options)
+    assert report["your_options"]["--term Hafenstraße 12"], "it went with its field"
+    assert "Nothing matched --property Bauher, --term Lindnr: check the spelling" in report["result"]
+    with pytest.raises(SystemExit, match="starts with the word"):
+        run(source, str(TEMP / "options.ifc"), terms=["=x"])
+
+
 def test_anonymise_can_keep_groups_and_change_ids():
     source = secret_house("IFC4")
     run = program("ifc-anonymise", "anonymise").clean
@@ -414,9 +510,16 @@ def test_anonymise_can_keep_groups_and_change_ids():
     kept = ifcopenshell.open(report["written"])
     assert kept.by_type("IfcMapConversion") and kept.by_type("IfcBuilding")[0].Name == "Haus Müller"
     assert not [e for e in kept.by_type("IfcPerson") if e.FamilyName == "Mustermann"]
+    model = ifcopenshell.open(source)
+    wall = model.by_type("IfcWall")[0]
+    note(model, wall, IfcGUID=wall.GlobalId)
+    source = save(model, "ids.ifc")
     report = run(source, str(TEMP / "new-ids.ifc"), new_ids=True)
     ids = lambda path: {r.GlobalId for r in ifcopenshell.open(path).by_type("IfcRoot")}
     assert not ids(source) & ids(report["written"])
+    model = ifcopenshell.open(report["written"])
+    wall = model.by_type("IfcWall")[0]
+    assert element_util.get_pset(wall, "Notes", "IfcGUID") == wall.GlobalId, "some programs write the id a second time"
     assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(source)
 
 

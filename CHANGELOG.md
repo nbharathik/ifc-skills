@@ -8,7 +8,8 @@
   the mistakes viewers do not show.
 - `ifc-ids`: write IDS files from requirements, with a program that proves each rule
   can pass and fail.
-- `ifc-anonymise`: remove personal and project data, with a proof that it is gone.
+- `ifc-anonymise`: remove personal and project data, with a proof that it is gone and
+  a list of what a person still has to look at.
 
 **New in `ifc`**
 
@@ -27,6 +28,9 @@
   settings it misses changed properties, materials and opening sizes.
 - Shared property sets are not only an IFC2X3 matter. Editing one element's set can
   change others; `unshare_pset` prevents it.
+- Fast mode answered from memory after an edit that failed or was never saved. It now
+  reads the file again after every script that changed the model. Its token file can be
+  read by the user only.
 - `create_shape(...).geometry` in one line fails on IfcOpenShell 0.8; the skill now
   says how to do it.
 

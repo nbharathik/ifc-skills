@@ -15,8 +15,8 @@ removed value.
 
 **Be honest about the limit.** The shape itself can give a building away, and so can
 room names, a rare product or a logo. This removes what can be found by field and by
-word. It is not legal advice and no guarantee of anonymity; say that when the user
-asks about data protection law.
+word, and lists what it is not sure about. It is not legal advice and no guarantee of
+anonymity; say that when the user asks about data protection law.
 
 Setup: Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. The script is
 `scripts/anonymise.py` in this folder. It never changes the original.
@@ -42,12 +42,26 @@ conversation.
 which git ignores, and delete it when the job is done.
 
 `clean_removes` goes away without further questions: people, organisations,
-addresses, location, project names, and e-mail addresses, phone numbers and file
-paths in any text. Companies that only made the software stay.
+addresses, location, project names, properties of the project, the site and the
+building that are called Client, Verfasser, Projektnummer and the like, and e-mail
+addresses, phone numbers and file paths in any text. A removed name also goes wherever
+else it appears. The software and the companies that only made it stay
+(`software_stays`).
 
-`you_decide` needs a person: room names ("Office Dr. Weber"), properties called
-Client, Author or Bearbeiter, documents and schedules, web addresses, and shapes that
-sit at real map coordinates.
+`you_decide` needs a person:
+
+- properties of other elements with such names, also when they hold numbers, for
+  example `Rechtswert = 312700.25`
+- `parts of removed names in other texts`: short names, postal codes and single words
+  of a longer name. Replacing them everywhere could damage the model
+- room and zone names ("Office Dr. Weber"), descriptions, documents and schedules, web
+  addresses, numbers that look like a phone number
+- shapes that sit at real map coordinates
+
+`names_of_other_text_properties` lists every other property that holds text. The
+program knows German and English names only, and nobody can tell from the name what
+someone typed into Bemerkung or Comments. Look into those, and pass what has to go as
+`--property`.
 
 ## 3. Clean
 
@@ -60,16 +74,22 @@ python <this folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lin
 | `--term "old=new"` | replaces a word everywhere, also inside longer texts; without `=` it becomes "removed". Repeat it |
 | `--property NAME` | blanks every property with this name. Repeat it |
 | `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts` |
-| `--new-ids` | new GlobalIds, so nobody can match the file with the original. Issues and schedules that refer to the old ids no longer fit |
+| `--new-ids` | new GlobalIds, so nobody can match the elements by their id. Issues and schedules that refer to the old ids no longer fit. Tags and the numbers in names that Revit writes stay |
 
 Think of the words nobody put in a field: the client's short name, the street, the
 project code, the architect's initials in type names. Ask for them and pass each as
-a `--term`.
+a `--term`. Names of elements, types, materials and layers are searched but not listed.
 
 ## 4. Read the proof
 
-- `still_present` must be empty. If not, it says where each value was found; add a
-  `--term` or a `--property` and clean again from the original.
+- `result` says in one sentence what is left to do. Exit code 0 only means that
+  `still_present` is empty: every name that was removed is gone. It says nothing about
+  names that nobody looked for.
+- If `still_present` is not empty, it says where each value was found; add a `--term`
+  or a `--property` and clean again from the original.
+- `also_replaced_elsewhere` shows names that were replaced in other texts. If one of
+  them is an ordinary word, as in the colour "Weiß" after a person called Weiß, clean
+  again with `--term "Weiß=Weiß"`: the same word on both sides leaves it alone.
 - `inside_longer_words` lists values that survive inside other words, such as a
   street name made from a removed surname. Look at each one.
 - `you_decide` is computed again from the new file. Go through it once more.

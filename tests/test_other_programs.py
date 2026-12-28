@@ -87,6 +87,28 @@ def test_snapshot_marks_and_filters():
     assert only.tobytes() != everything.tobytes()
 
 
+@pytest.mark.parametrize("limit, at_once", [(None, 3_000_000), (0.5, 3_000_000), (None, 300)])
+def test_snapshot_fills_exactly_the_pixels_inside_each_triangle(limit, at_once, monkeypatch):
+    """Against the slow way, which asks every pixel about every triangle. Some triangles are long and thin, some reach
+    over the edge of the picture, and with a limit everything higher than that is cut off."""
+    random, width, height = np.random.default_rng(5), 60, 40
+    points, height_of = random.uniform(-15, 70, (50, 3, 3)), random.uniform(0, 1, (50, 3))
+    points[:44, 2, :2] = points[:44, 1, :2] + random.uniform(0, 2, (44, 2))
+    monkeypatch.setattr(program("ifc", "snapshot"), "AT_ONCE", at_once)
+    seen, depth = program("ifc", "snapshot").rasterise(points, height_of, limit, width, height)
+    x, y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
+    pixels_at = np.stack([x.ravel(), y.ravel(), np.ones(width * height)])
+    nearest, expected = np.full(width * height, -np.inf), np.full(width * height, -1)
+    for i, corners in enumerate(points):
+        share = np.linalg.solve(np.stack([*corners[:, :2].T, np.ones(3)]), pixels_at)  # of each corner
+        near = corners[:, 2] @ share
+        hit = (share >= 0).all(0) & (near > nearest) & (limit is None or height_of[i] @ share <= limit)
+        nearest[hit], expected[hit] = near[hit], i
+    assert -1 in expected and len(set(expected)) > 20, "this test needs many triangles and some background"
+    assert (seen.ravel() == expected).all()
+    assert np.allclose(depth.ravel(), nearest, atol=1e-5)
+
+
 def test_snapshot_cuts_a_floor_plan():
     whole, _ = picture("--view", "top")
     plan, _ = picture("--view", "top", "--storey", "Ground Floor", "--cut", "1.2")

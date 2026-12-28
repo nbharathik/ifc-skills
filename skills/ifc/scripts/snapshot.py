@@ -33,6 +33,7 @@ import ifcopenshell.util.placement as placement_util
 import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.unit as unit_util
 
+AT_ONCE = 3_000_000  # pixels to fill in one go, so that memory stays small
 FAST = {  # what the faster geometry engine draws right
     "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
     "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
@@ -144,41 +145,50 @@ def camera(view):
 
 
 def rasterise(points, height_of, limit, width, height):
-    """Z-buffer. Returns the triangle seen at each pixel, or -1, and how near it is."""
+    """Z-buffer. Returns the triangle seen at each pixel, or -1, and how near it is.
+
+    For every row of pixels that a triangle crosses it fills the stretch that lies inside. So long thin
+    triangles, such as those of reinforcing bars, cost no more than the few pixels they cover."""
     depth, seen = np.full(width * height, -np.inf), np.full(width * height, -1)
-    low = np.maximum(np.floor(points[:, :, :2].min(1)).astype(int), 0)
-    high = np.minimum(np.ceil(points[:, :, :2].max(1)).astype(int), [width - 1, height - 1])
     edge1, edge2 = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
     area = edge1[:, 0] * edge2[:, 1] - edge1[:, 1] * edge2[:, 0]
-    usable = (np.abs(area) > 1e-9) & (high >= low).all(1)
-    span = np.where(usable, (high - low).max(1) + 1, 0)
-    order = np.argsort(span, kind="stable")
-    order = order[span[order] > 0]
-    start = 0
-    while start < len(order):  # triangles of similar size together, so little work is wasted
-        side = int(span[order[start]] * 1.5) + 1
-        stop = min(np.searchsorted(span[order], side), start + max(1, 2_000_000 // (side * side)))
-        t = order[start : max(stop, start + 1)]
-        start = max(stop, start + 1)
-        w, h = (high[t] - low[t]).max(0) + 1
-        gx, gy = np.meshgrid(np.arange(w), np.arange(h))
-        x, y = low[t, 0][:, None] + gx.ravel(), low[t, 1][:, None] + gy.ravel()
-        dx, dy = x + 0.5 - points[t, 0, 0][:, None], y + 0.5 - points[t, 0, 1][:, None]
-        u = (dx * edge2[t, 1][:, None] - dy * edge2[t, 0][:, None]) / area[t][:, None]
-        v = (dy * edge1[t, 0][:, None] - dx * edge1[t, 1][:, None]) / area[t][:, None]
-        inside = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (x < width) & (y < height)
+    top = np.maximum(np.floor(points[:, :, 1].min(1)).astype(int), 0)
+    rows = np.minimum(np.ceil(points[:, :, 1].max(1)).astype(int), height - 1) - top + 1
+    order = np.argsort(-points[:, :, 2].max(1).round(6), kind="stable")  # the nearest first: they hide most others
+    order = order[(np.abs(area) > 1e-9)[order] & (rows > 0)[order]]
+    portion = np.cumsum(np.abs(area[order]) / 2 + 4 * rows[order]) // AT_ONCE
+    for t in np.split(order, np.flatnonzero(np.diff(portion)) + 1) if len(order) else ():
+        row = np.repeat(np.arange(len(t)), rows[t])
+        y = top[t][row] + np.arange(len(row)) - (np.cumsum(rows[t]) - rows[t])[row]
+
+        def along(a, b, c):
+            """A value with a, b and c at the corners: what it is in each row at x = 0, and how it grows with x."""
+            b, c = b - a, c - a
+            by_x = (b * edge2[t, 1] - c * edge1[t, 1]) / area[t]
+            by_y = (c * edge1[t, 0] - b * edge2[t, 0]) / area[t]
+            start = a + (0.5 - points[t, 0, 0]) * by_x + (0.5 - points[t, 0, 1]) * by_y
+            return start[row] + y * by_y[row], by_x[row]
+
+        first, last = np.zeros(len(row)), np.full(len(row), width - 1.0)
+        inside = [along(*corner) for corner in 1e-6 + np.eye(3)]  # the share of each corner is not negative
         if limit is not None:
-            z = height_of[t, 0][:, None] + u * (height_of[t, 1] - height_of[t, 0])[:, None]
-            inside &= z + v * (height_of[t, 2] - height_of[t, 0])[:, None] <= limit
-        near = points[t, 0, 2][:, None] + u * edge1[t, 2][:, None] + v * edge2[t, 2][:, None]
-        pixel, near = (y * width + x)[inside], near[inside]
-        which = np.broadcast_to(t[:, None], inside.shape)[inside]
-        closer = near > depth[pixel]
-        pixel, near, which = pixel[closer], near[closer], which[closer]
-        nearest_last = np.lexsort((near, pixel))
-        pixel, near, which = pixel[nearest_last], near[nearest_last], which[nearest_last]
-        winner = np.flatnonzero(np.diff(pixel, append=-1))
-        depth[pixel[winner]], seen[pixel[winner]] = near[winner], which[winner]
+            inside.append(along(*(limit - height_of[t]).T))
+        for value, growth in inside:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                zero = -value / growth
+            first = np.where(growth > 0, np.maximum(first, zero), first)
+            last = np.where(growth < 0, np.minimum(last, zero), last)
+            last[(growth == 0) & (value < 0)] = -1
+        first = np.minimum(np.ceil(first), width)
+        count = np.maximum(np.floor(last) - first + 1, 0).astype(int)
+        near, growth = along(*points[t, :, 2].T)
+        stretch = np.repeat(np.arange(len(row)), count)
+        step = np.arange(len(stretch)) - (np.cumsum(count) - count)[stretch]
+        near = np.round((near + first * growth)[stretch] + step * growth[stretch], 6)
+        pixel = (y * width + first.astype(int))[stretch] + step
+        closer = np.flatnonzero(near > depth[pixel])[::-1]  # of two surfaces in the same place the first one stays
+        closer = closer[np.argsort(near[closer], kind="stable")]  # the nearest last, because the last one is kept
+        depth[pixel[closer]], seen[pixel[closer]] = near[closer], t[row[stretch[closer]]]
     return seen.reshape(height, width), depth.reshape(height, width)
 
 
@@ -194,7 +204,9 @@ def write_png(path, image):
         f.write(chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
 
-def draw(model, path, view="iso", storey=None, cut=None, only=(), hide=(), marked=(), size=(1200, 900), colours_from="class"):
+def draw(
+    model, path, view="iso", storey=None, cut=None, only=(), hide=(), marked=(), size=(1200, 900), colours_from="class"
+):
     elements, base = [], 0.0
     if storey:
         named = [s for s in model.by_type("IfcBuildingStorey") if storey in (s.Name, s.GlobalId)]

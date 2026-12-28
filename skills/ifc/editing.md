@@ -27,7 +27,10 @@ request. When unsure, treat it as a question.
    `os.replace` it onto the target. A viewer that reloads on change must never
    see half a file.
 5. **Verify** against the written file: run again with `APPLY = False`, which
-   must report nothing to change, then run schema validation.
+   must report nothing to change, then run schema validation. Then run
+   `scripts/compare.py original.ifc edited.ifc` from this skill's folder. It must
+   list the change the user asked for and nothing else (`comparing.md`). If shapes
+   were touched, look at them with `scripts/snapshot.py`.
 6. **Report a diff**, not "done": count, attributes, before and after for a
    sample, and confirmation that the original is untouched.
 
@@ -77,6 +80,11 @@ Check signatures before use; they change between releases.
 - Let the API create GlobalIds; never copy one, and never change an existing
   one.
 - Never edit IFC text with a text editor, `sed` or string replacement.
+- Using an entity that is already deleted ends Python on 0.8 without any message,
+  and gives stale values on 0.9. Removing something can take its parts with it, so
+  collect GlobalIds first and look each one up again before using it.
+- `model.write("x.ifczip")` can delete a file called `x.ifc` in the same folder. Zip
+  a finished file as shown in `cleaning.md`.
 
 If an apply run fails halfway, start again from the copy on disk. Fast mode does
 that by itself: after a script that changed the model, the next command reads the

@@ -1,0 +1,84 @@
+# Fixing and cleaning models
+
+Part of the `ifc` skill. Read `editing.md` first: work on a copy, propose, apply,
+verify. This file says which tool to use for each job, and which ones damage
+models.
+
+IfcPatch has ready-made recipes. Install the version that matches IfcOpenShell
+(`python -m pip install "ifcpatch==0.8.5"` for 0.8.5). Arguments are positional:
+
+```python
+import contextlib, io, ifcpatch
+
+with contextlib.redirect_stdout(io.StringIO()):  # some recipes print one line per entity
+    fixed = ifcpatch.execute({"file": model, "recipe": "MergeDuplicateTypes", "arguments": ["Name", False]})
+ifcpatch.write(fixed, "model.edited.ifc")
+```
+
+Some recipes change `model` itself and some return a new file. Always use what
+`execute` returns, and reopen the original from disk before comparing.
+
+**After every recipe, run `scripts/compare.py` on the original and the result.**
+Recipes with harmless names change shapes, types and coordinates.
+
+| job | do this | watch out |
+|---|---|---|
+| Change the length unit | `ConvertLengthUnit`, `["METER"]` | see *Units* below |
+| Merge duplicate types | `MergeDuplicateTypes`, `["Name", False]` | never with its defaults: it merges all types that have no Tag into one, and a partition ends up as a fire-rated external wall |
+| Repair duplicate GlobalIds | `RegenerateGlobalIds`, `[True]` | `True` means duplicates only. Without it every id changes, and no comparison, issue or schedule fits the model any more |
+| Extract or split | delete the rest from a copy, see below | not `SplitByBuildingStorey`, and not `ExtractElements` on 0.8 |
+| Combine models | `MergeProjects`, `[["other.ifc"]]` | same schema only; migrate first. Different units are converted. The result has two sites, two buildings and every storey twice. On 0.8.4 it can crash Python; use 0.8.5 or later |
+| Move to a newer schema | `Migrate`, `["IFC4"]` | IFC2X3 to IFC4 kept elements, ids and shapes in tests, but space boundaries can become invalid. IFC2X3 straight to IFC4X3, and any step down to IFC2X3, can fail |
+| Smaller file | zip it with Python's `zipfile`, see below | not `Optimise`: it turns valid files into invalid ones |
+| A model far from the origin | `OffsetObjectPlacements`, `[x, y, z]` in project units | in a georeferenced model the building moves on the map. Before the shift, `geolocation.auto_xyz2enh(model, -x, -y, -z)` gives the new `Eastings`, `Northings` and `OrthogonalHeight` |
+| Properties as a database | `ExtractPropertiesToSQLite`, `[]` | an export for queries, not a model |
+| Unused types | `root.remove_product` for types where `element_util.get_types(t)` is empty | they may be a library someone keeps on purpose; ask |
+| Proxies that are really something | `root.reassign_class(model, product=el, ifc_class="IfcFan")` | keeps the GlobalId, properties, shape and storey, but see *Changing a class* below |
+| Remove personal data | the `ifc-anonymise` skill | not `PurgeData`: it deletes every property, type and material, and still leaves the author and the map coordinates |
+
+**Extract or split by deleting.** On a copy, keep the wanted elements together
+with their parts, their parents and the openings that cut them, and call
+`root.remove_product` for every other `IfcElement`. This kept every shape,
+GlobalId and the georeferencing in tests on real models, at about 100 elements a
+second. `SplitByBuildingStorey` loses the shape of every wall that has a door or
+window and fails when a storey name contains a slash. `ExtractElements` on
+IfcOpenShell 0.8 mixes up profiles that share a name, writes map coordinates into
+the placements and drops the map conversion; on 0.9 it is fine.
+
+**Changing a class.** `reassign_class` also changes the element's type and with it
+every other element of that type: turning one wall into a covering can turn 50
+walls into coverings. That is right when the whole type is wrong. For a single
+element, call `type.unassign_type(model, related_objects=[el])` first and write
+the values it inherited from the type onto the element itself. The old entities
+are gone afterwards, so look elements up by GlobalId again.
+
+**Smaller files.** An `.ifczip` is a zip archive with one `.ifc` in it, about a
+fifth of the size.
+
+```python
+import zipfile
+
+with zipfile.ZipFile("model.ifczip", "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.write("model.ifc", "model.ifc")
+```
+
+Never use `model.write("model.ifczip")`. It writes a temporary `model.ifc` next to
+the archive and deletes it afterwards. On macOS and Linux a `model.ifc` that was
+already there is lost, and that can be the user's only copy. On Windows the call
+stops with an error instead.
+
+**Units.** `ConvertLengthUnit` converts shapes, lengths and length properties.
+Areas and volumes have their own units and stay as they are.
+
+- On 0.8 it fails when the project declares a currency. Take the
+  `IfcMonetaryUnit` out of the project's `IfcUnitAssignment.Units` first and add
+  an equal one to the result.
+- It keeps the georeferencing only when `IfcProjectedCRS.MapUnit` is set. If it is
+  not, the building moves by a factor of 1000. Check one point before and after
+  with `geolocation.auto_xyz2enh` (see `georeferencing.md`).
+
+**What to clean, if the user just says "clean this up".** Ask nothing yet: run the
+health check and schema validation from `SKILL.md`, list what you found with
+counts, and let the user pick. Fix one kind of problem at a time, so that each
+comparison is easy to read. Things that look like rubbish and may not be: empty
+storeys, unnamed types, proxies, elements on no storey.

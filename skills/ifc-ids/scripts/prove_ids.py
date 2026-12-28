@@ -1,0 +1,227 @@
+"""Check an IDS file, and prove that every rule in it can pass and can fail.
+
+    python prove_ids.py rules.ids model.ifc [--limit 5]
+
+A rule with a misspelt property set applies to nothing and still reports "pass".
+This script runs the file against a model and then, for one element that passes, breaks
+the data behind each requirement in memory (takes the property away, puts a wrong value
+in, removes the material) and looks whether the rule notices. Nothing is written.
+
+Verdict per specification:
+  proven      applies to elements, and every requirement was seen to pass and to fail
+  untested    applies to no element of this model, so its result says nothing
+  only fails  no element meets a requirement: a real gap in the model, or a wrong name, type or unit
+  toothless   a requirement still passes after its data was broken
+  partly      some requirement could not be broken automatically; see its note
+"""
+
+import argparse
+import contextlib
+import json
+import sys
+
+import ifcopenshell
+import ifcopenshell.guid
+import ifcopenshell.util.element as element_util
+import ifctester.facet
+import ifctester.ids
+
+BROKEN = "__broken by prove_ids__"
+
+
+def text(value):
+    """A facet value in words: a plain value, or a restriction such as an enumeration."""
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
+def matches(value, wanted):
+    return wanted is None or value == wanted  # a restriction compares equal to what it allows
+
+
+def holds(facet, element):
+    ifctester.facet.get_pset.cache_clear()  # IfcTester remembers property sets between calls
+    ifctester.facet.get_psets.cache_clear()
+    with contextlib.redirect_stdout(None):
+        return bool(facet(element))
+
+
+@contextlib.contextmanager
+def changed(entity, name, value):
+    before = getattr(entity, name)
+    setattr(entity, name, value)
+    try:
+        yield
+    finally:
+        setattr(entity, name, before)
+
+
+def owners(element):
+    """The element and its type: IfcTester accepts data from either."""
+    type_ = element_util.get_type(element)
+    return [element] + ([type_] if type_ is not None and type_ != element else [])
+
+
+def properties(element, facet):
+    for owner in owners(element):
+        sets = list(getattr(owner, "HasPropertySets", None) or ())
+        for relation in getattr(owner, "IsDefinedBy", ()):
+            if relation.is_a("IfcRelDefinesByProperties"):
+                definition = relation.RelatingPropertyDefinition
+                sets += definition if isinstance(definition, tuple) else (definition,)
+        for each in sets:
+            if matches(each.Name, facet.propertySet):
+                for prop in getattr(each, "HasProperties", None) or getattr(each, "Quantities", None) or ():
+                    if matches(prop.Name, facet.baseName):
+                        yield prop
+
+
+def relations(model, element, facet):
+    """Relationship objects a classification, material or part-of requirement rests on."""
+    if isinstance(facet, ifctester.ids.PartOf):
+        wanted = {"IFCRELAGGREGATES": "IfcRelAggregates", "IFCRELASSIGNSTOGROUP": "IfcRelAssignsToGroup",
+                  "IFCRELCONTAINEDINSPATIALSTRUCTURE": "IfcRelContainedInSpatialStructure",
+                  "IFCRELNESTS": "IfcRelNests"}
+        classes = [wanted[facet.relation]] if facet.relation in wanted else list(wanted.values())
+        candidates = [element]
+        parent = element
+        while (parent := element_util.get_aggregate(parent) or element_util.get_nest(parent)) is not None:
+            candidates.append(parent)
+    else:
+        kind = "Material" if isinstance(facet, ifctester.ids.Material) else "Classification"
+        classes, candidates = [f"IfcRelAssociates{kind}"], owners(element)
+    ids = {c.id() for c in candidates}
+    for cls in classes:
+        for relation in model.by_type(cls):
+            field = "RelatedElements" if hasattr(relation, "RelatedElements") else "RelatedObjects"
+            if any(o.id() in ids for o in getattr(relation, field)):
+                yield relation, field, ids
+
+
+def wrong_value(old, how):
+    """Something of the same kind that a sensible rule rejects."""
+    if isinstance(old, (bool, str)):
+        return not old if isinstance(old, bool) else BROKEN
+    return -987654321 if how == "too low" else 987654321
+
+
+def noticed(model, element, facet, stand_in, how):
+    """Break the data in one way. True if the rule notices, or a note if it could not be broken."""
+    with contextlib.ExitStack() as undo:
+        if isinstance(facet, ifctester.ids.Property):
+            found = list(properties(element, facet))
+            if not found:
+                return "the property was not found where it was expected"
+            for prop in found:
+                if how == "missing":
+                    undo.enter_context(changed(prop, "Name", BROKEN))
+                elif prop.is_a("IfcPropertySingleValue"):
+                    old = prop.NominalValue
+                    new = model.create_entity(old.is_a(), wrong_value(old.wrappedValue, how))
+                    undo.enter_context(changed(prop, "NominalValue", new))
+                elif prop.is_a("IfcPhysicalSimpleQuantity"):
+                    undo.enter_context(changed(prop, prop.attribute_name(3), wrong_value(prop[3], how)))
+                else:
+                    return "neither a single value nor a quantity, so a wrong value was not tried"
+        elif isinstance(facet, ifctester.ids.Attribute):
+            if not isinstance(facet.name, str) or not hasattr(element, facet.name):
+                return "the attribute name is a pattern"
+            if facet.name == "GlobalId":
+                return "a GlobalId cannot be changed safely"
+            try:
+                new = None if how == "missing" else wrong_value(getattr(element, facet.name), how)
+                undo.enter_context(changed(element, facet.name, new))
+            except (TypeError, ValueError, RuntimeError):
+                return "this attribute cannot hold a missing or wrong value"
+        elif isinstance(facet, (ifctester.ids.Material, ifctester.ids.Classification, ifctester.ids.PartOf)):
+            found = list(relations(model, element, facet))
+            if not found:
+                return "the relationship was not found where it was expected"
+            for relation, field, ids in found:
+                others = tuple(stand_in if o.id() in ids else o for o in getattr(relation, field))
+                undo.enter_context(changed(relation, field, others))
+        else:
+            return "about the class itself, which cannot be changed in place"
+        return not holds(facet, element)
+
+
+def fails_when_broken(model, element, facet, stand_in):
+    """(True, False or None when not testable, note)."""
+    has_value = isinstance(facet, (ifctester.ids.Property, ifctester.ids.Attribute)) and facet.value is not None
+    if facet.cardinality == "prohibited":
+        return None, "forbids something; test it on a model that has the forbidden data"
+    if facet.cardinality == "optional" and not has_value:
+        return None, "optional and without a value, so nothing can fail"
+    outcomes = []
+    if facet.cardinality != "optional":
+        outcomes.append(noticed(model, element, facet, stand_in, "missing"))
+        if outcomes[0] is False:
+            return False, "missing data is not noticed"
+    if has_value:  # a rule may bound a number on one side only, so either extreme will do
+        extremes = [noticed(model, element, facet, stand_in, how) for how in ("too low", "too high")]
+        outcomes.append(True if True in extremes else extremes[0])
+        if outcomes[-1] is False:
+            return False, "any other value is accepted too"
+    notes = [o for o in outcomes if isinstance(o, str)]
+    return (True, None) if not notes else (None, notes[0])
+
+
+def prove(ids_path, model_path, limit=5):
+    try:
+        rules = ifctester.ids.open(ids_path, validate=True)
+    except Exception as error:
+        return {"ids": ids_path, "valid_file": False, "error": str(error)[:1500]}
+    model = ifcopenshell.open(model_path)
+    with contextlib.redirect_stdout(None):
+        rules.validate(model)
+    stand_in = model.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new())
+    results = []
+    for spec in rules.specifications:
+        applicable = [e for e in spec.applicable_entities if e != stand_in]
+        requirements = []
+        for facet in spec.requirements:
+            failures = [f for f in facet.failures]
+            passed = [e for e in applicable if e in facet.passed_entities]
+            entry = {
+                "requirement": facet.to_string("requirement", spec, facet),
+                "passes": len(passed), "fails": len(failures),
+                "reasons": sorted({str(f["reason"]) for f in failures})[:limit],
+                "failing_sample": [getattr(f["element"], "GlobalId", None) for f in failures[:limit]],
+            }
+            if passed:
+                entry["fails_when_broken"], entry["note"] = fails_when_broken(model, passed[0], facet, stand_in)
+            requirements.append(entry)
+        if spec.maxOccurs == 0:
+            verdict = "proven" if applicable else "untested"
+        elif not applicable:
+            verdict = "untested"
+        elif any(r.get("fails_when_broken") is False for r in requirements):
+            verdict = "toothless"
+        elif any(not r["passes"] for r in requirements):
+            verdict = "only fails"
+        elif any(r.get("fails_when_broken") is None for r in requirements):
+            verdict = "partly"
+        else:
+            verdict = "proven"
+        results.append({
+            "specification": spec.name, "usage": spec.get_usage(), "result": "pass" if spec.status else "fail",
+            "applies_to": len(applicable), "verdict": verdict,
+            "schema_matches": spec.is_ifc_version, "requirements": requirements,
+        })
+    counts = {}
+    for r in results:
+        counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
+    return {"ids": ids_path, "valid_file": True, "model": model_path, "schema": model.schema_identifier,
+            "verdicts": counts, "specifications": results}
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("ids")
+    parser.add_argument("model")
+    parser.add_argument("--limit", type=int, default=5)
+    args = parser.parse_args()
+    report = prove(args.ids, args.model, args.limit)
+    print(json.dumps(report, indent=1, ensure_ascii=False))
+    sys.exit(0 if report["valid_file"] else 1)

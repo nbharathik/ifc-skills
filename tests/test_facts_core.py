@@ -115,6 +115,26 @@ print(round(shape_util.get_volume(geometry), 3))""")
     assert (done.returncode != 0 or values[1:] != ["7.47"]) if OLD else values == ["7.47", "7.47"]
 
 
+def test_shapes_of_the_iterator_are_gone_after_the_next():
+    """Before 0.9, reading one later crashes Python."""
+    path, _ = house_file()
+    done = python(f"""
+import ifcopenshell, ifcopenshell.geom, ifcopenshell.util.shape as shape_util
+model = ifcopenshell.open({path!r}); settings = ifcopenshell.geom.settings()
+elements = [e for e in model.by_type("IfcElement") if e.Representation]
+volume = lambda shape: round(float(shape_util.get_volume(shape.geometry)), 2)
+def iterate(use):
+    iterator, found = ifcopenshell.geom.iterator(settings, model, 2, include=elements), {{}}
+    more = iterator.initialize()
+    while more:
+        shape = iterator.get(); found[shape.id] = use(shape); more = iterator.next()
+    return found
+right = iterate(volume); print(len(right) == len(elements), flush=True)
+late = iterate(lambda shape: shape); print(right == {{key: volume(shape) for key, shape in late.items()}})""")
+    first, *later = done.stdout.split()
+    assert first == "True" and (later == ["True"]) != OLD, done.stderr
+
+
 def test_elements_need_their_model():
     """From 0.9 on, an element whose model is no longer in a variable cannot read what belongs to it."""
     path, _ = house_file()

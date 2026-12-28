@@ -339,8 +339,10 @@ bounding box is not a dimension for anything that is not a box.
   then `shape.geometry`. `create_shape(...).geometry` in one line fails on 0.8,
   because the shape is freed too early.
 - For more than a few elements use `ifcopenshell.geom.iterator(settings, model,
-  multiprocessing.cpu_count(), include=elements)`. Without `use-world-coords` it can
-  give an element that has an opening twice, so store each result under `shape.id`.
+  multiprocessing.cpu_count(), include=elements)`. Take what you need out of each
+  shape before you call `next()`: on 0.8, reading a shape later crashes Python. Without
+  `use-world-coords` the iterator can give an element that has an opening twice, so
+  store each result under `shape.id`.
 - `geometry_library="cgal-simple"` makes it up to ten times faster, and right for
   surface models with some faces turned round, where the default engine gives a wrong
   volume. But this engine cannot draw everything, and says nothing. A solid that is

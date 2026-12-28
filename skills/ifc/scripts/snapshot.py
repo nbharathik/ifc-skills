@@ -111,7 +111,7 @@ def has_opening(element):
 
 
 def shapes(model, elements, settings):
-    """The shape of every element that has one. Keep each in a variable while you read it.
+    """The shape of every element that has one. Read each before you ask for the next: on 0.8 it is gone then.
 
     The faster engine is also right on surface models that the default engine gets wrong. But it cuts no openings, and
     it says nothing when it leaves out a solid. So the default engine draws every element that has an opening or a

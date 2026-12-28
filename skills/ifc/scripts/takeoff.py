@@ -6,23 +6,27 @@ Prints a JSON summary; --out writes one row per element. Read-only. All values a
 metres, square metres, cubic metres and kilograms, whatever units the file uses.
 
 For every element it reads the stored quantities and measures the volume of the shape,
-after openings are cut. It flags what cannot be right: a net value larger than the gross
-one, a stored volume that disagrees with the shape, a zero. Exporters do write such
-values, so read `flags` before quoting a total.
+after openings are cut. For walls, slabs, coverings, plates and roofs it also measures the
+area, as seen along the thin direction. It flags what cannot be right: a net value larger
+than the gross one, a stored area or volume that disagrees with the shape, a zero.
+Exporters do write such values, so read `flags` before quoting a total.
 """
 
 import argparse
 import collections
 import csv
 import json
+import math
 import multiprocessing
 import sys
 
 import numpy as np
+import shapely
 
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.shape as shape_util
 import ifcopenshell.util.unit as unit_util
 
 KERNEL = "hybrid-cgal-simple-opencascade"  # faster than the default, and right on open surface models
@@ -33,7 +37,12 @@ KINDS = {
 UNITS = {"LENGTHUNIT": "m", "AREAUNIT": "m2", "VOLUMEUNIT": "m3", "MASSUNIT": "kg"}
 ADDS_UP = ("Area", "Volume", "Length", "Perimeter", "Weight")  # widths, heights and depths do not
 FLAT = ("IfcWall", "IfcSlab", "IfcCovering", "IfcPlate", "IfcRoof")
-DISAGREE = 0.05  # a stored volume further than this from the shape is flagged
+DISAGREE = 0.05  # a stored area or volume further than this from the shape is flagged
+SAME = 0.02  # closer than this counts as equal when shapes are compared with themselves
+PARALLEL = 0.985  # cosine of 10 degrees
+# Least and most are the smallest and largest area another program can fairly store for the same shape.
+Shape = collections.namedtuple("Shape", "volume surface area least most thickness how")
+OPEN = Shape(None, None, None, None, None, None, "")
 
 
 def si_factor(unit):
@@ -52,6 +61,10 @@ def si_factor(unit):
     return factor / 1000 if unit.Name == "GRAM" else factor
 
 
+def standard(set_name):
+    return set_name.startswith("Qto_") or set_name == "BaseQuantities"
+
+
 def stored(element, factors):
     """Quantities stored on the element: name -> (value in SI, unit, set name)."""
     found = {}
@@ -62,49 +75,126 @@ def stored(element, factors):
         for each in definition if isinstance(definition, tuple) else (definition,):
             if not each.is_a("IfcElementQuantity"):
                 continue
-            standard = each.Name.startswith("Qto_") or each.Name == "BaseQuantities"
             for quantity in each.Quantities or ():  # nested, per-material quantities are not totals
                 kind = KINDS.get(quantity.is_a())
-                if kind and (standard or quantity.Name not in found):
+                if kind and (standard(each.Name) or quantity.Name not in found):
                     factor = si_factor(quantity.Unit) if quantity.Unit else factors[kind]
                     found[quantity.Name] = (quantity[3] * factor, UNITS[kind], each.Name)
     return found
 
 
-def measure(model, elements):
-    """GlobalId -> (volume in m3, smallest side of the shape in its own axes in m)."""
-    shaped, found = [e for e in elements if e.Representation], {}
+def declared_thickness(element, quantities, metres):
+    """How thick the file says a flat element is, and where. The standard has it in Width; Depth is something else."""
+    material = element_util.get_material(element, should_skip_usage=True)
+    if material is not None and material.is_a("IfcMaterialLayerSet"):
+        return sum(layer.LayerThickness for layer in material.MaterialLayers) * metres, "material layers"
+    for name in ("Width", "Thickness"):
+        if quantities.get(name, (0,))[0] > 0:
+            return quantities[name][0], f"stored {name}"
+    return 0.0, ""
+
+
+def same(a, b):
+    return abs(a - b) <= max(SAME * b, 0.002)
+
+
+def enclosed(faces, corners):
+    """The area vector of every triangle, and the volume inside, or None for a surface that is not closed.
+
+    Before 0.9, IfcOpenShell turns one end cap of each swept disk inwards. Reinforcing bars are swept disks, and the
+    sum over their triangles then gives anything from a tenth to ten times the volume. Those caps are turned back."""
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]) / 2
+    for repaired in (False, True):
+        if repaired:  # neighbours that face the same way run along their common edge in opposite directions
+            count = faces.max() + 1
+            edges, times = np.unique(faces.ravel() * count + np.roll(faces, -1, axis=1).ravel(), return_counts=True)
+            rim = edges[times > 1]
+            normals[np.isin(faces, [rim // count, rim % count]).all(1)] *= -1
+        moment = corners.mean(1).T @ normals  # for a closed surface: the volume times the unit matrix
+        volume = abs(np.trace(moment)) / 3
+        if volume > 1e-9 and abs(abs(moment) - volume * np.eye(3)).max() <= SAME * volume:
+            return normals, volume
+    return normals, None
+
+
+def main_face(element, corners, normals, volume, up, declared):
+    """The area of a wall, slab or plate as seen along its thin direction: (area, least, most, thickness).
+
+    Openings do not count. With one solid per layer, the layers count once. The thickness is None if it varies.
+    Returns None for shapes that are not flat: curved walls, folded roofs, pieces that face each other."""
+    size = np.linalg.norm(normals, axis=1)
+    corners, normals, size = (each[size > 1e-10] for each in (corners, normals, size))
+    unit = normals / size[:, None]
+    allowed, steep = size > 0, abs(unit @ up)
+    if element.is_a("IfcWall"):
+        allowed = steep < 0.7  # the largest face of a low, thick wall is its top
+    elif element.is_a("IfcSlab") or element.is_a("IfcRoof"):
+        allowed = steep > 0.1
+    if not allowed.any():
+        return None
+    tries = unit[allowed][np.argsort(-size[allowed])[:50]]
+    faces = (abs(tries @ unit.T) > PARALLEL) @ size
+    if element.is_a("IfcWall"):  # a short piece of wall can be thicker than it is long
+        fits = [same(depth, declared) for depth in np.ptp(corners.reshape(-1, 3) @ tries.T, axis=0)]
+        faces = faces * fits if any(fits) else faces
+    main = tries[faces.argmax()]
+    parallel = abs(unit @ main) > PARALLEL
+    direction = (normals * np.sign(unit @ main)[:, None])[parallel].sum(0)
+    direction /= np.linalg.norm(direction)
+    seen, thick = abs(normals @ direction), np.ptp(corners @ direction)
+    front, everything = seen[parallel].sum() / 2, seen.sum() / 2
+    if thick < 1e-4 or front < 0.5 * everything:
+        return None
+    if front > (1 - SAME) * everything and abs(front * thick - volume) <= SAME * volume:
+        return front, front, front, thick  # one plain plate, like most elements
+    across = np.linalg.svd(direction[None])[2][1:].T
+    outline = shapely.union_all(shapely.polygons(corners[seen > 0.01 * size] @ across), grid_size=1e-6).area
+    if not outline:
+        return None
+    area, layers = min(everything / max(1, round(front / outline)), outline), math.ceil(front / outline - 0.03)
+    if layers > 1 and abs(front / layers * thick - volume) <= SAME * volume:
+        return front / layers, volume / thick, outline, thick
+    return (area, volume / thick, outline, None) if volume >= 0.5 * area * thick else None
+
+
+def measure(model, elements, quantities, metres):
+    """Entity id -> Shape in metres, with openings cut. OPEN stands for a surface that is not closed."""
+    shaped, found = {e.id(): e for e in elements if e.Representation}, {}
     if not shaped:
         return found
     settings = ifcopenshell.geom.settings()
     settings.set("circle-segments", 64)  # with the default, round shapes come out 2.5 % too small
+    settings.set("mesher-angular-deflection", 0.35)  # and reinforcing bars 1 %; finer than this gets slow
     iterator = ifcopenshell.geom.iterator(
-        settings, model, multiprocessing.cpu_count(), include=shaped, geometry_library=KERNEL
+        settings, model, multiprocessing.cpu_count(), include=list(shaped.values()), geometry_library=KERNEL
     )
     if not iterator.initialize():
         return found
     while True:
         shape = iterator.get()  # keep the shape alive while its geometry is read
-        geometry = shape.geometry
+        geometry, element = shape.geometry, shaped[shape.id]
         faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
         if len(faces):
             vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
-            t = vertices[faces] - vertices.mean(0)
-            volume = abs(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6)
-            found[shape.guid] = (float(volume), float((vertices.max(0) - vertices.min(0)).min()))
+            corners = vertices[faces] - vertices.mean(0)
+            normals, volume = enclosed(faces, corners)
+            if volume is None:
+                found[shape.id] = OPEN
+            else:
+                surface = np.linalg.norm(normals, axis=1).sum()
+                area, how = (None,) * 4, ""
+                if any(map(element.is_a, FLAT)):
+                    declared, where = declared_thickness(element, quantities[shape.id], metres)
+                    up = shape_util.get_shape_matrix(shape)[2, :3]
+                    flat, how = main_face(element, corners, normals, volume, up, declared), "main face of the shape"
+                    if flat:
+                        area = flat
+                    elif declared and 0.3 * surface <= volume / declared <= 0.5 * surface:
+                        area = (volume / declared,) * 3 + (None,)
+                        how = f"volume / {where}, because the shape is not flat"
+                found[shape.id] = Shape(volume, surface, *area, how)
         if not iterator.next():
             return found
-
-
-def thickness(element, quantities, smallest, metres):
-    """How thick a flat element is, and where that came from."""
-    material = element_util.get_material(element, should_skip_usage=True)
-    if material is not None and material.is_a("IfcMaterialLayerSet"):
-        return sum(layer.LayerThickness for layer in material.MaterialLayers) * metres, "material layers"
-    for name in ("Width", "Thickness", "Depth"):
-        if quantities.get(name, (0,))[0] > 0:
-            return quantities[name][0], f"stored {name}"
-    return smallest, "smallest side of the shape"
 
 
 def material_name(element):
@@ -112,23 +202,35 @@ def material_name(element):
     return " + ".join(dict.fromkeys(n or "unnamed" for n in names)) or "no material"
 
 
-def check(quantities, volume):
-    """What cannot be right about the stored numbers of one element."""
+def check(quantities, shape, declared, where):
+    """What cannot be right about the stored numbers of one element: (names of the quantities, what is wrong)."""
     value = lambda name: quantities.get(name, (None,))[0]
     wrong = []
     for what in ("Volume", "SideArea", "Area", "FloorArea"):
         gross, net = value("Gross" + what), value("Net" + what)
         if gross is not None and net is not None and net > gross * 1.001 + 1e-6:
-            wrong.append(f"Net{what} is larger than Gross{what}")
-    if volume:
+            wrong.append((("Net" + what, "Gross" + what), f"Net{what} is larger than Gross{what}"))
+    if shape.volume:
         net, gross = value("NetVolume"), value("GrossVolume")
-        if net is not None and abs(net - volume) > max(DISAGREE * volume, 1e-3):
-            wrong.append("stored NetVolume disagrees with the shape")
-        if gross is not None and gross > 3 * volume + 1e-3:
-            wrong.append("stored GrossVolume is over 3 times the shape")
-    for name, (amount, _, _) in quantities.items():
-        if amount <= 0:
-            wrong.append(f"stored {name} is zero or negative")
+        if net is not None and abs(net - shape.volume) > max(DISAGREE * shape.volume, 1e-3):
+            wrong.append((("NetVolume",), "stored NetVolume disagrees with the shape"))
+        if gross is not None and gross > 3 * shape.volume + 1e-3:
+            wrong.append((("GrossVolume",), "stored GrossVolume is over 3 times the shape"))
+    if shape.area:
+        least, most = shape.least * (1 - DISAGREE) - 1e-3, shape.most * (1 + DISAGREE) + 1e-3
+        for name in ("NetSideArea", "NetArea"):
+            if value(name) and abs(value(name) - shape.surface) < 0.01 * shape.surface:
+                wrong.append(((name,), f"stored {name} is the whole surface: front, back and edges"))
+            elif value(name) and not least <= value(name) <= most:
+                wrong.append(((name,), f"stored {name} disagrees with the shape"))
+        for name in ("GrossSideArea", "GrossArea"):
+            if value(name) and value(name) < least:
+                wrong.append(((name,), f"stored {name} is smaller than the shape"))
+    if declared and shape.thickness and not same(declared, shape.thickness):
+        wrong.append(((where.removeprefix("stored "),), f"{where}: not the thickness of the shape"))
+    for name, (amount, _, set_name) in quantities.items():
+        if amount <= 0 and standard(set_name):  # other sets say 0 where there is nothing, such as holes
+            wrong.append(((name,), f"stored {name} is zero or negative"))
     return wrong
 
 
@@ -136,44 +238,50 @@ def takeoff(path, ifc_class, by="type"):
     model = ifcopenshell.open(path)
     factors = {kind: si_factor(unit_util.get_project_unit(model, kind)) for kind in UNITS}
     selected = [e for e in model.by_type(ifc_class) if not e.is_a("IfcFeatureElement")]
-    ids = {e.GlobalId for e in selected}
-    shapes = measure(model, selected)
+    ids = {e.id() for e in selected}  # not GlobalIds: some files use one of those twice
+    quantities = {e.id(): stored(e, factors) for e in selected}
+    shapes = measure(model, selected, quantities, factors["LENGTHUNIT"])
 
     # A roof and its slabs, or a wall and its parts, must not be counted twice.
     inside, empty = set(), set()
     for element in selected:
         parent = element_util.get_aggregate(element)
         while parent is not None:
-            if parent.GlobalId in ids:
-                bare = parent.GlobalId not in shapes and not stored(parent, factors)
-                (empty if bare else inside).add(parent.GlobalId if bare else element.GlobalId)
+            if parent.id() in ids:
+                bare = parent.id() not in shapes and not quantities[parent.id()]
+                (empty if bare else inside).add(parent.id() if bare else element.id())
                 break
             parent = element_util.get_aggregate(parent)
-    counted = [e for e in selected if e.GlobalId not in inside | empty]
+    counted = [e for e in selected if e.id() not in inside | empty]
 
-    rows, flags, sources, methods = [], collections.defaultdict(list), collections.Counter(), collections.Counter()
+    rows, doubts, flags = [], {}, collections.defaultdict(list)
+    sources, methods, missing = collections.Counter(), collections.Counter(), collections.Counter()
     for element in counted:
-        quantities = stored(element, factors)
-        volume, smallest = shapes.get(element.GlobalId, (None, None))
+        numbers, shape = quantities[element.id()], shapes.get(element.id())
         type_, storey = element_util.get_type(element), element_util.get_container(element)
         row = {
             "GlobalId": element.GlobalId, "class": element.is_a(), "name": element.Name,
             "type": type_.Name if type_ else "no type", "storey": storey.Name if storey else "no storey",
             "material": material_name(element),
         }
-        row.update({f"stored {name}": round(v[0], 6) for name, v in quantities.items()})
-        if volume is not None:
-            row["measured Volume"] = round(volume, 6)
-            if any(element.is_a(c) for c in FLAT):
-                thick, how = thickness(element, quantities, smallest, factors["LENGTHUNIT"])
-                if thick > 1e-4:
-                    row["measured Area"] = round(volume / thick, 6)
-                    methods[f"volume / thickness, thickness from {how}"] += 1
-        wrong = check(quantities, volume)
-        row["flags"] = "; ".join(wrong)
-        for w in wrong:
-            flags[w].append(element.GlobalId)
-        for name in {v[2] for v in quantities.values()}:
+        row.update({f"stored {name}": round(v[0], 6) for name, v in numbers.items()})
+        flat = any(map(element.is_a, FLAT))
+        if shape is None or shape is OPEN:
+            missing["shape" if shape is None else "solid"] += 1
+        else:
+            row["measured Volume"] = round(float(shape.volume), 6)
+            if shape.area:
+                row["measured Area"] = round(float(shape.area), 6)
+                methods[shape.how] += 1
+            elif flat:
+                missing["area"] += 1
+        declared = declared_thickness(element, numbers, factors["LENGTHUNIT"]) if flat else (0.0, "")
+        wrong = check(numbers, shape or OPEN, *declared)
+        doubts[id(row)] = {f"stored {name}" for names, _ in wrong for name in names}
+        row["flags"] = "; ".join(what for _, what in wrong)
+        for _, what in wrong:
+            flags[what].append(element.GlobalId)
+        for name in {v[2] for v in numbers.values()}:
             sources[name] += 1
         rows.append(row)
 
@@ -186,6 +294,9 @@ def takeoff(path, ifc_class, by="type"):
             values = [r[name] for r in group if name in r]
             if values:
                 out[name] = {"total": round(sum(values), 3), "from": len(values)}
+                flagged = sum(name in doubts[id(r)] for r in group)
+                if flagged:
+                    out[name]["flagged"] = flagged
         return out
 
     ranges = {}
@@ -202,13 +313,19 @@ def takeoff(path, ifc_class, by="type"):
         notes.append(f"{len(empty)} assemblies without a shape are left out because their parts are counted")
     if rows and not sources:
         notes.append("no stored quantities: every number here was measured from the shapes")
-    without = sum("measured Volume" not in r for r in rows)
-    if without:
-        notes.append(f"{without} of {len(rows)} elements have no shape to measure")
+    if missing["shape"]:
+        notes.append(f"{missing['shape']} of {len(rows)} elements have no shape to measure")
+    if missing["solid"]:
+        notes.append(f"{missing['solid']} shapes are not closed, so they have no volume: none is counted for them")
+    if missing["area"]:
+        notes.append(f"no area for {missing['area']} elements: not flat, and the file gives no thickness that fits")
+    twice = sum(n for n in collections.Counter(r["GlobalId"] for r in rows).values() if n > 1)
+    if twice:
+        notes.append(f"{twice} elements share their GlobalId with another one, which IFC forbids; all are counted")
     return rows, {
         "file": path, "class": ifc_class, "elements": len(rows), "units": ", ".join(UNITS.values()),
         "totals": total(rows), "ranges": ranges, "by": by,
-        "groups": [{by: key, "count": len(g), **total(g)} for key, g in sorted(groups.items(), key=lambda x: -len(x[1]))],
+        "groups": [{by: k, "count": len(g), **total(g)} for k, g in sorted(groups.items(), key=lambda x: -len(x[1]))],
         "stored_in": dict(sources.most_common()), "measured_area_method": dict(methods),
         "flags": {w: {"count": len(g), "sample": g[:5]} for w, g in sorted(flags.items(), key=lambda x: -len(x[1]))},
         "notes": notes,

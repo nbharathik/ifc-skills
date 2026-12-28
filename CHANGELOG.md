@@ -15,8 +15,9 @@
 
 - Guides for takeoffs, comparing versions, cleaning, spreadsheets, BCF issues,
   clashes, georeferencing, building services, and schedules and costs.
-- Programs: `compare.py`, `takeoff.py`, and `snapshot.py`, which draws a model
-  without a viewer.
+- Programs: `compare.py`; `takeoff.py`, which measures areas and volumes from the
+  shapes and flags stored numbers that disagree with them; and `snapshot.py`, which
+  draws a model without a viewer.
 - Works with IfcOpenShell 0.8.4 to 0.9.
 
 **Corrected**

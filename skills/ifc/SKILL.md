@@ -345,6 +345,10 @@ bounding box is not a dimension for anything that is not a box.
   open surface models where the default is wrong. Set
   `settings.set("circle-segments", 64)` as well, or round shapes come out 2.5 %
   too small.
+- On 0.8, do not use `get_volume` for reinforcing bars. For those in a public Revit
+  file it gave 0.1 to 13 times the true volume, because one end of every bar faces
+  the wrong way. It also gives a number for terrain and other surfaces that are not
+  closed and have no volume. `scripts/takeoff.py` handles both.
 
 **Looking at the model.** `scripts/snapshot.py` draws a PNG without a viewer:
 

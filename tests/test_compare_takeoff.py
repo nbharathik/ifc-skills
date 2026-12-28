@@ -262,7 +262,8 @@ def test_takeoff_flags_impossible_numbers():
     rows, report = takeoff(save(model, "wrong.ifc"), "IfcWall")
     flagged = {r["GlobalId"]: r["flags"] for r in rows if r["flags"]}
     assert flagged == {
-        facts["guids"]["south"]: "NetSideArea is larger than GrossSideArea",
+        facts["guids"]["south"]: "NetSideArea is larger than GrossSideArea; "
+        "stored NetSideArea disagrees with the shape",
         facts["guids"]["north"]: "stored NetVolume disagrees with the shape",
         facts["guids"]["inner"]: "stored GrossVolume is over 3 times the shape",
     }
@@ -283,6 +284,178 @@ def test_takeoff_does_not_count_parts_twice():
     b.done()
     rows, report = takeoff(save(b.m, "parts.ifc"), "IfcWall")
     assert sorted(r["name"] for r in rows) == ["Real part", "Whole"] and len(report["notes"]) == 3
+
+
+def rectangle(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def drawn(b, cls, name, *solids, height=3.0, layers=None, at=None):
+    """An element made of upright solids. Each is given by the corners of its plan; everything is in metres."""
+    items = []
+    for corners in solids:
+        points = [b.m.create_entity("IfcCartesianPoint", (float(x * b.k), float(y * b.k))) for x, y in corners]
+        line = b.m.create_entity("IfcPolyline", [*points, points[0]])
+        profile = b.m.create_entity("IfcArbitraryClosedProfileDef", "AREA", None, line)
+        place = b.m.create_entity("IfcAxis2Placement3D", b.m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0)))
+        up = b.m.create_entity("IfcDirection", (0.0, 0.0, 1.0))
+        items.append(b.m.create_entity("IfcExtrudedAreaSolid", profile, place, up, height * b.k))
+    element = b.make(cls, name, b.storey, at)
+    b.shape(element, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SweptSolid", items))
+    if layers:
+        layer_set = api.material.add_material_set(b.m, name=name, set_type="IfcMaterialLayerSet")
+        layer = api.material.add_layer(b.m, layer_set=layer_set, material=api.material.add_material(b.m, name=name))
+        layer.LayerThickness = layers * b.k
+        api.material.assign_material(b.m, products=[element], type="IfcMaterialLayerSet", material=layer_set)
+    return element
+
+
+def bench(schema="IFC4", unit="mm"):
+    """An empty storey to put odd shapes on."""
+    import models
+
+    b = quiet(models.Builder, schema, unit)
+    b.storey = b.make("IfcBuildingStorey", "Ground", at=models.matrix())
+    return b
+
+
+ANGLES = np.radians(np.linspace(0, 90, 61))
+ARC = [(r * np.cos(a), r * np.sin(a)) for r, turn in ((5.1, 1), (4.9, -1)) for a in ANGLES[::turn]]
+RECESS = [(0, 0), (5, 0), (5, 0.3), (3, 0.3), (3, 0.2), (2, 0.2), (2, 0.3), (0, 0.3)]
+CORNER = [(0, 0), (4, 0), (4, 3), (3.8, 3), (3.8, 0.2), (0, 0.2)]
+GABLE = [(-4, 0), (0, 3), (4, 0), (4, -0.25), (0, 2.75), (-4, -0.25)]  # slopes of 5 m, 0.2 m thick
+ODD_SHAPES = {  # name: (plans of its solids, height, thickness of the material layers, area)
+    "plain": ([rectangle(0, 0, 5, 0.2)], 3.0, 0.2, 15.0),
+    "one solid per layer": ([rectangle(0, y, 5, y + 0.1) for y in (0, 0.1, 0.2)], 3.0, 0.3, 15.0),
+    "layers with a cavity": ([rectangle(0, y, 5, y + 0.1) for y in (0, 0.2)], 3.0, 0.3, 15.0),
+    "layers that end apart": ([rectangle(0, 0, 5, 0.1), rectangle(0.5, 0.1, 5, 0.2)], 3.0, 0.2, 14.25),
+    "a recess": ([RECESS], 3.0, 0.3, 15.0),
+    "lower than it is thick": ([rectangle(0, 0, 5, 0.8)], 0.5, 0.8, 2.5),
+    "thicker than it is long": ([rectangle(0, 0, 0.1, 0.3)], 3.0, 0.3, 0.3),
+    "curved": ([ARC], 3.0, 0.2, 5 * np.pi / 2 * 3),
+    "curved, no layers": ([ARC], 3.0, None, None),
+    "curved, wrong layers": ([ARC], 3.0, 0.5, None),
+    "round a corner": ([CORNER], 3.0, 0.2, 20.4),
+    "round a corner, no layers": ([CORNER], 3.0, None, None),
+}
+
+
+@pytest.mark.parametrize("schema, unit", [("IFC2X3", "m"), ("IFC4", "mm"), ("IFC4X3", "mm")])
+def test_takeoff_areas_of_odd_walls(schema, unit):
+    b = bench(schema, unit)
+    for name, (solids, height, layers, _) in ODD_SHAPES.items():
+        drawn(b, "IfcWall", name, *solids, height=height, layers=layers)
+    b.done()
+    rows, report = takeoff(save(b.m, "odd.ifc"), "IfcWall")
+    found = {r["name"]: r.get("measured Area") for r in rows}
+    assert found == {
+        name: area if area is None else pytest.approx(area, rel=1e-3) for name, (_, _, _, area) in ODD_SHAPES.items()
+    }
+    assert not report["flags"] and len(report["notes"]) == 2
+    assert report["measured_area_method"] == {
+        "main face of the shape": 7, "volume / material layers, because the shape is not flat": 2,
+    }
+
+
+def test_takeoff_area_of_a_gable_roof():
+    """Its larger slope alone is 50 m2, and seen from above it is 80 m2."""
+    b = bench()
+    upright = np.array([[1.0, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])  # y of the plan points up
+    for name, layers in (("with layers", 0.2), ("without", None)):
+        drawn(b, "IfcRoof", name, GABLE, height=10.0, layers=layers, at=upright)
+    b.done()
+    rows, report = takeoff(save(b.m, "gable.ifc"), "IfcRoof")
+    assert [r.get("measured Area") for r in rows] == [pytest.approx(100.0, abs=0.01), None]
+    assert report["notes"][-1].startswith("no area for 1 elements")
+
+
+def test_takeoff_compares_stored_areas_with_the_shape():
+    """Revit writes the whole surface of a slab as its NetArea."""
+    b = bench()
+    for name, area in (("right", 20.0), ("whole surface", 43.6), ("half", 10.0), ("zero", 0.0)):
+        slab = drawn(b, "IfcSlab", name, rectangle(0, 0, 4, 5), height=0.2)
+        b.qto(slab, "Qto_SlabBaseQuantities", {"NetArea": area, "Depth": 4 * b.k})
+        b.qto(slab, "VendorQuantities", {"Holes Area": 0.0})
+    wide = drawn(b, "IfcSlab", "the width of the plan", rectangle(0, 0, 4, 5), height=0.2)
+    b.qto(wide, "Qto_SlabBaseQuantities", {"Width": 4 * b.k})
+    b.done()
+    rows, report = takeoff(save(b.m, "slabs.ifc"), "IfcSlab")
+    assert {r["name"]: r["flags"] for r in rows} == {
+        "right": "",
+        "whole surface": "stored NetArea is the whole surface: front, back and edges",
+        "half": "stored NetArea disagrees with the shape",
+        "zero": "stored NetArea is zero or negative",
+        "the width of the plan": "stored Width: not the thickness of the shape",
+    }
+    assert report["totals"]["stored NetArea"] == {"total": 73.6, "from": 4, "flagged": 3}
+    assert report["totals"]["measured Area"] == {"total": 100.0, "from": 5}
+
+
+def test_takeoff_accepts_both_ways_to_measure_slanted_ends():
+    """The ends of this wall are mitred: 15 m2 outside, 14.4 m2 in the middle. Programs store either."""
+    b = bench()
+    for area in (15.0, 14.4, 12.0):
+        wall = drawn(b, "IfcWall", str(area), [(0, 0), (5, 0), (4.8, 0.2), (0.2, 0.2)], layers=0.2)
+        b.qto(wall, "Qto_WallBaseQuantities", {"NetSideArea": area})
+    b.done()
+    rows, _ = takeoff(save(b.m, "mitred.ifc"), "IfcWall")
+    assert [r["flags"] for r in rows] == ["", "", "stored NetSideArea disagrees with the shape"]
+
+
+def test_takeoff_measures_reinforcing_bars():
+    """IfcOpenShell 0.8 turns one end of them inwards, so that adding up the triangles gives the wrong volume."""
+    b = bench()
+    ways = {"straight": [(0, 7, 1), (4, 7, 1)], "bent": [(2, 0, 0), (2, 3, 0), (2, 3, 1)]}
+    for name, way in ways.items():
+        line = b.m.create_entity("IfcPolyline", [
+            b.m.create_entity("IfcCartesianPoint", [float(v * b.k) for v in point]) for point in way
+        ])
+        bar = b.m.create_entity("IfcSweptDiskSolid", line, 0.01 * b.k)
+        b.shape(
+            b.make("IfcReinforcingBar", name, b.storey, np.eye(4)),
+            b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "AdvancedSweptSolid", [bar]),
+        )
+    b.done()
+    rows, report = takeoff(save(b.m, "bars.ifc"), "IfcReinforcingBar")
+    assert [r["measured Volume"] for r in rows] == [pytest.approx(np.pi * 0.01**2 * 4, rel=0.01)] * 2
+    assert report["notes"] == ["no stored quantities: every number here was measured from the shapes"]
+
+
+def test_takeoff_counts_no_volume_for_open_shapes():
+    """A tube without ends encloses nothing, and neither does terrain. A sum over triangles gives a number for both."""
+    b = bench()
+    drawn(b, "IfcBuildingElementProxy", "solid", rectangle(0, 0, 1, 1), height=1.0)
+    ring = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    shapes = {
+        "tube": [[(*ring[i], 0), (*ring[(i + 1) % 4], 0), (*ring[(i + 1) % 4], 1), (*ring[i], 1)] for i in range(4)],
+        "terrain": [[(0, 0, 5), (9, 0, 6), (9, 9, 7)], [(0, 0, 5), (9, 9, 7), (0, 9, 8)]],
+    }
+    for name, polygons in shapes.items():
+        faces = [
+            b.m.create_entity("IfcFace", [b.m.create_entity("IfcFaceOuterBound", b.m.create_entity("IfcPolyLoop", [
+                b.m.create_entity("IfcCartesianPoint", [float(v * b.k) for v in point]) for point in polygon
+            ]), True)])
+            for polygon in polygons
+        ]
+        surface = b.m.create_entity("IfcShellBasedSurfaceModel", [b.m.create_entity("IfcOpenShell", faces)])
+        b.shape(
+            b.make("IfcBuildingElementProxy", name, b.storey, np.eye(4)),
+            b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [surface]),
+        )
+    b.done()
+    rows, report = takeoff(save(b.m, "open.ifc"), "IfcBuildingElementProxy")
+    assert {r["name"]: r.get("measured Volume") for r in rows} == {"solid": 1.0, "tube": None, "terrain": None}
+    assert report["notes"][-1] == "2 shapes are not closed, so they have no volume: none is counted for them"
+
+
+def test_takeoff_counts_elements_that_share_a_globalid():
+    model, facts = build(bare=True)
+    south, north = (model.by_guid(facts["guids"][name]) for name in ("south", "north"))
+    before = takeoff(save(model, "ids.ifc"), "IfcWall")[1]
+    north.GlobalId = south.GlobalId
+    rows, report = takeoff(save(model, "twice.ifc"), "IfcWall")
+    assert len(rows) == facts["walls"] and report["totals"] == before["totals"]
+    assert report["notes"] == ["2 elements share their GlobalId with another one, which IFC forbids; all are counted"]
 
 
 def test_takeoff_writes_one_row_per_element():

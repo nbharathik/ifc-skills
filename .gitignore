@@ -3,6 +3,8 @@
 *.ifcxml
 dev/
 .ifc-skills/
+evals/results/
 __pycache__/
+.pytest_cache/
 CLAUDE.md
 AGENTS.md

@@ -26,10 +26,14 @@ import shapely
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.shape as shape_util
 import ifcopenshell.util.unit as unit_util
 
-KERNEL = "hybrid-cgal-simple-opencascade"  # faster than the default, and right on open surface models
+FAST = {  # what the faster geometry engine draws right
+    "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
+    "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
+}
 KINDS = {
     "IfcQuantityLength": "LENGTHUNIT", "IfcQuantityArea": "AREAUNIT",
     "IfcQuantityVolume": "VOLUMEUNIT", "IfcQuantityWeight": "MASSUNIT",
@@ -157,22 +161,42 @@ def main_face(element, corners, normals, volume, up, declared):
     return (area, volume / thick, outline, None) if volume >= 0.5 * area * thick else None
 
 
+def drawn_as(element):
+    """What the body is made of, such as IfcExtrudedAreaSolid or IfcAdvancedBrep."""
+    every = element.Representation.Representations
+    body = [r for r in every if r.RepresentationIdentifier == "Body"] or every
+    return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
+
+
+def shapes(model, elements, settings):
+    """The shape of every element that has one. Keep each in a variable while you read it.
+
+    The faster engine is also right on surface models that the default engine gets wrong. But next to a solid it
+    cannot draw, it leaves that solid out and says nothing. So the default engine gets the elements with other solids.
+    """
+    groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
+    for element in elements:
+        if getattr(element, "Representation", None):
+            groups["opencascade" if drawn_as(element) - FAST else "hybrid-cgal-simple-opencascade"].append(element)
+    for engine, group in groups.items():
+        if group:
+            iterator = ifcopenshell.geom.iterator(
+                settings, model, multiprocessing.cpu_count(), include=group, geometry_library=engine
+            )
+            more = iterator.initialize()
+            while more:
+                yield iterator.get()
+                more = iterator.next()
+
+
 def measure(model, elements, quantities, metres):
     """Entity id -> Shape in metres, with openings cut. OPEN stands for a surface that is not closed."""
-    shaped, found = {e.id(): e for e in elements if e.Representation}, {}
-    if not shaped:
-        return found
+    found = {}
     settings = ifcopenshell.geom.settings()
     settings.set("circle-segments", 64)  # with the default, round shapes come out 2.5 % too small
     settings.set("mesher-angular-deflection", 0.35)  # and reinforcing bars 1 %; finer than this gets slow
-    iterator = ifcopenshell.geom.iterator(
-        settings, model, multiprocessing.cpu_count(), include=list(shaped.values()), geometry_library=KERNEL
-    )
-    if not iterator.initialize():
-        return found
-    while True:
-        shape = iterator.get()  # keep the shape alive while its geometry is read
-        geometry, element = shape.geometry, shaped[shape.id]
+    for shape in shapes(model, elements, settings):
+        geometry, element = shape.geometry, model.by_id(shape.id)
         faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
         if len(faces):
             vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
@@ -193,8 +217,7 @@ def measure(model, elements, quantities, metres):
                         area = (volume / declared,) * 3 + (None,)
                         how = f"volume / {where}, because the shape is not flat"
                 found[shape.id] = Shape(volume, surface, *area, how)
-        if not iterator.next():
-            return found
+    return found
 
 
 def material_name(element):

@@ -7,7 +7,9 @@ import sys
 
 import numpy as np
 import pytest
-from common import SCHEMAS, SKILLS, TEMP, build, house_file, named, program, quiet, save
+from common import (
+    SCHEMAS, SKILLS, TEMP, add_ring, bench, build, drawn, house_file, named, program, quiet, rectangle, save,
+)
 
 import ifcopenshell
 import ifcopenshell.api
@@ -175,6 +177,123 @@ def test_compare_on_the_command_line():
     assert json.loads(done.stdout)["changed"] == 0 and json.loads(out.read_text(encoding="utf-8"))["unchanged"] > 20
 
 
+def test_compare_trusts_the_definition_more_than_the_mesh(monkeypatch):
+    """IfcOpenShell can mesh the same curved member differently in every run. That is no change to the model."""
+    path, _ = house_file()
+    model_class, runs = program("ifc", "compare").Model, iter((1.0, 1.1))
+    measure = model_class.measure
+
+    def restless(self):
+        factor = next(runs)
+        return {key: shape._replace(area=shape.area * factor) for key, shape in measure(self).items()}
+
+    monkeypatch.setattr(model_class, "measure", restless)
+    report = compare(path, path)
+    assert (report["changed"], report["changes_by_kind"]) == (0, {})
+
+
+def test_compare_sees_an_opening_that_belongs_to_the_whole():
+    """The wall has no shape of its own, only its parts do. Its opening cuts them."""
+    import models
+
+    b = bench()
+    whole = b.make("IfcWall", "Whole", b.storey, models.matrix())
+    parts = [drawn(b, "IfcBuildingElementPart", f"Layer {i}", rectangle(0, i / 10, 5, i / 10 + 0.1)) for i in range(2)]
+    api.aggregate.assign_object(b.m, products=parts, relating_object=whole)
+    opening = b.opening(whole, models.matrix(1, -1, 0), 1.0, 3.0, 2.0)
+    b.done()
+    old = save(b.m, "whole.ifc")
+    next(i for i in b.m.traverse(opening.Representation) if i.is_a("IfcExtrudedAreaSolid")).Depth += 500
+    report = compare(old, save(b.m, "whole-taller.ifc"))
+    assert [(i["name"], i["changes"][0]["what"]) for i in report["changed_items"]] == [
+        ("Layer 0", "shape"), ("Layer 1", "shape"),
+    ]
+
+
+def test_compare_sees_a_longer_wall_that_is_drawn_in_map_coordinates():
+    """Half a metre is less than a millionth of the coordinate, so a relative tolerance would hide it."""
+    def wall(end, guid=ifcopenshell.guid.new()):
+        b = bench()
+        drawn(b, "IfcWall", "Far", rectangle(5_997_300, 0, end, 0.2)).GlobalId = guid
+        b.done()
+        return save(b.m, f"far-{end}.ifc")
+
+    report = compare(wall(5_997_305), wall(5_997_305.5))
+    changes, = [i["changes"] for i in report["changed_items"]]
+    assert [c["what"] for c in changes] == ["shape"]
+    assert changes[0]["new"]["volume_m3"] - changes[0]["old"]["volume_m3"] == pytest.approx(0.3, abs=0.001)
+
+
+def test_compare_sees_a_corrected_angle_unit():
+    """Every number stays the same. Only the unit of the angles changes, and with it the shape of a curved wall."""
+    b = bench()
+    wall = drawn(b, "IfcWall", "Curved", rectangle(0, 0, 1, 1))
+    wall.Representation.Representations[0].Items = [add_ring(b, wall)]
+    b.done()
+    paths = []
+    for unit in (api.unit.add_conversion_based_unit(b.m, name="degree"),
+                 api.unit.add_si_unit(b.m, unit_type="PLANEANGLEUNIT")):
+        api.unit.assign_unit(b.m, units=[unit])
+        paths.append(save(b.m, f"angle-{unit.Name}.ifc"))
+    report = compare(*paths)
+    assert [[c["what"] for c in i["changes"]] for i in report["changed_items"]] == [["shape"]]
+    assert compare(paths[0], paths[0])["changed"] == 0
+
+
+def test_compare_sees_a_change_in_the_curved_part_of_a_shape():
+    """The faster geometry engine leaves such a part out if it stands next to a plain one."""
+    b = bench()
+    ring = add_ring(b, drawn(b, "IfcRailing", "Rail", rectangle(0, 0, 1, 1), height=1.0))
+    b.done()
+    old = save(b.m, "ring.ifc")
+    ring.Angle = 1.0
+    changes, = [i["changes"] for i in compare(old, save(b.m, "ring-shorter.ifc"))["changed_items"]]
+    assert [(c["what"], c["old"]["volume_m3"], c["new"]["volume_m3"]) for c in changes] == [
+        ("shape", pytest.approx(1.3, abs=0.002), pytest.approx(1.2, abs=0.002))
+    ]
+
+
+def test_compare_says_when_a_shape_is_only_drawn_in_another_way():
+    """An exporter that writes faces instead of solids changes every shape, but not the design."""
+    b = bench()
+    slabs = [drawn(b, "IfcSlab", name, rectangle(0, 0, 4, 3), height=0.2) for name in ("Kept", "Cut")]
+    b.done()
+    old = save(b.m, "solids.ifc")
+    entity, k = b.m.create_entity, b.k
+    corners = [
+        entity("IfcCartesianPoint", [float(v * k) for v in (*p, z)]) for z in (0, 0.2) for p in rectangle(0, 0, 4, 3)
+    ]
+    sides = [(3, 2, 1, 0), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]  # and no top: a changed surface
+    faces = [entity("IfcFace", [entity("IfcFaceOuterBound", entity("IfcPolyLoop", [corners[i] for i in side]), True)])
+             for side in sides]
+    slabs[0].Representation.Representations[0].Items = [
+        entity("IfcShellBasedSurfaceModel", [entity("IfcOpenShell", faces)])
+    ]
+    slabs[1].Representation.Representations[0].Items[0].Depth *= 0.5
+    report = compare(old, save(b.m, "faces.ifc"))
+    kept, cut = sorted((i["changes"][0] for i in report["changed_items"]), key=lambda c: "drawn_as" not in c["new"])
+    assert [kept[when]["drawn_as"] for when in ("old", "new")] == ["IfcExtrudedAreaSolid", "IfcShellBasedSurfaceModel"]
+    assert kept["old"]["size_m"] == kept["new"]["size_m"] == [4.0, 3.0, 0.2] and "volume_m3" not in kept["new"]
+    assert cut["new"]["size_m"] == [4.0, 3.0, 0.1] and "drawn_as" not in cut["new"]
+    assert report["warnings"][0].startswith("1 of 2 changed shapes still fill the same box but are drawn in another way")
+
+
+def test_compare_does_not_lose_elements_that_share_a_globalid():
+    model, facts = build(bare=True)
+    twin = model.by_guid(facts["guids"]["north"])
+    twin.GlobalId = facts["guids"]["south"]
+    old = save(model, "twins.ifc")
+    report = compare(old, old)
+    assert (report["added"], report["deleted"], report["changed"]) == (0, 0, 0)
+    assert report["matched_by"]["place"] == 2 and "2 items share their GlobalId" in report["warnings"][0]
+    twin.Name = "Renamed"
+    report = compare(old, save(model, "twins-renamed.ifc"))
+    assert (report["added"], report["deleted"]) == (1, 1), "not found again, so it is not hidden"
+    api.root.remove_product(model, product=twin)
+    report = compare(old, save(model, "one-left.ifc"))
+    assert [i["name"] for i in report["deleted_items"]][:1] == ["Wall G North"] and report["changed"] == 0
+
+
 # ---- takeoff.py ----------------------------------------------------------------------------------
 
 
@@ -286,39 +405,6 @@ def test_takeoff_does_not_count_parts_twice():
     assert sorted(r["name"] for r in rows) == ["Real part", "Whole"] and len(report["notes"]) == 3
 
 
-def rectangle(x0, y0, x1, y1):
-    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-
-
-def drawn(b, cls, name, *solids, height=3.0, layers=None, at=None):
-    """An element made of upright solids. Each is given by the corners of its plan; everything is in metres."""
-    items = []
-    for corners in solids:
-        points = [b.m.create_entity("IfcCartesianPoint", (float(x * b.k), float(y * b.k))) for x, y in corners]
-        line = b.m.create_entity("IfcPolyline", [*points, points[0]])
-        profile = b.m.create_entity("IfcArbitraryClosedProfileDef", "AREA", None, line)
-        place = b.m.create_entity("IfcAxis2Placement3D", b.m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0)))
-        up = b.m.create_entity("IfcDirection", (0.0, 0.0, 1.0))
-        items.append(b.m.create_entity("IfcExtrudedAreaSolid", profile, place, up, height * b.k))
-    element = b.make(cls, name, b.storey, at)
-    b.shape(element, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SweptSolid", items))
-    if layers:
-        layer_set = api.material.add_material_set(b.m, name=name, set_type="IfcMaterialLayerSet")
-        layer = api.material.add_layer(b.m, layer_set=layer_set, material=api.material.add_material(b.m, name=name))
-        layer.LayerThickness = layers * b.k
-        api.material.assign_material(b.m, products=[element], type="IfcMaterialLayerSet", material=layer_set)
-    return element
-
-
-def bench(schema="IFC4", unit="mm"):
-    """An empty storey to put odd shapes on."""
-    import models
-
-    b = quiet(models.Builder, schema, unit)
-    b.storey = b.make("IfcBuildingStorey", "Ground", at=models.matrix())
-    return b
-
-
 ANGLES = np.radians(np.linspace(0, 90, 61))
 ARC = [(r * np.cos(a), r * np.sin(a)) for r, turn in ((5.1, 1), (4.9, -1)) for a in ANGLES[::turn]]
 RECESS = [(0, 0), (5, 0), (5, 0.3), (3, 0.3), (3, 0.2), (2, 0.2), (2, 0.3), (0, 0.3)]
@@ -419,6 +505,14 @@ def test_takeoff_measures_reinforcing_bars():
     rows, report = takeoff(save(b.m, "bars.ifc"), "IfcReinforcingBar")
     assert [r["measured Volume"] for r in rows] == [pytest.approx(np.pi * 0.01**2 * 4, rel=0.01)] * 2
     assert report["notes"] == ["no stored quantities: every number here was measured from the shapes"]
+
+
+def test_takeoff_measures_every_solid_of_an_element():
+    b = bench()
+    add_ring(b, drawn(b, "IfcRailing", "Rail", rectangle(0, 0, 1, 1), height=1.0))
+    b.done()
+    _, report = takeoff(save(b.m, "rail.ifc"), "IfcRailing")
+    assert report["totals"]["measured Volume"]["total"] == pytest.approx(1.3, abs=0.002)
 
 
 def test_takeoff_counts_no_volume_for_open_shapes():

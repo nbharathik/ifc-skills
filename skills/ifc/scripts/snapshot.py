@@ -30,9 +30,13 @@ import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
 import ifcopenshell.util.placement as placement_util
+import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.unit as unit_util
 
-KERNEL = "hybrid-cgal-simple-opencascade"  # several times faster than the default geometry engine
+FAST = {  # what the faster geometry engine draws right
+    "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
+    "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
+}
 VIEWS = {
     "iso": (225, 30), "iso-back": (45, 30), "top": (270, 90),
     "south": (270, 0), "north": (90, 0), "east": (0, 0), "west": (180, 0),
@@ -70,32 +74,52 @@ def own_colours(geometry, fallback):
     return np.array(table, dtype=float)[np.array(geometry.material_ids, dtype=int) + 1]
 
 
+def drawn_as(element):
+    """What the body is made of, such as IfcExtrudedAreaSolid or IfcAdvancedBrep."""
+    every = element.Representation.Representations
+    body = [r for r in every if r.RepresentationIdentifier == "Body"] or every
+    return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
+
+
+def shapes(model, elements, settings):
+    """The shape of every element that has one. Keep each in a variable while you read it.
+
+    The faster engine is also right on surface models that the default engine gets wrong. But next to a solid it
+    cannot draw, it leaves that solid out and says nothing. So the default engine gets the elements with other solids.
+    """
+    groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
+    for element in elements:
+        if getattr(element, "Representation", None):
+            groups["opencascade" if drawn_as(element) - FAST else "hybrid-cgal-simple-opencascade"].append(element)
+    for engine, group in groups.items():
+        if group:
+            iterator = ifcopenshell.geom.iterator(
+                settings, model, multiprocessing.cpu_count(), include=group, geometry_library=engine
+            )
+            more = iterator.initialize()
+            while more:
+                yield iterator.get()
+                more = iterator.next()
+
+
 def triangles(model, elements, marked, colours_from="class"):
     """World-space triangles in metres, one colour and one element number per triangle."""
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     corners, colours, owners, drawn = [], [], [], set()
-    if elements:
-        iterator = ifcopenshell.geom.iterator(
-            settings, model, multiprocessing.cpu_count(), include=elements, geometry_library=KERNEL
-        )
-    if elements and iterator.initialize():
-        while True:
-            shape = iterator.get()  # keep the shape alive while its geometry is read
-            geometry = shape.geometry
-            faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
-            if len(faces):
-                vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
-                corners.append(vertices[faces])
-                rgb = colour(model.by_id(shape.id), marked)
-                if colours_from == "model" and not marked:
-                    colours.append(own_colours(geometry, rgb))
-                else:
-                    colours.append(np.tile(rgb, (len(faces), 1)))
-                owners.append(np.full(len(faces), len(owners)))
-                drawn.add(shape.guid)
-            if not iterator.next():
-                break
+    for shape in shapes(model, elements, settings):
+        geometry = shape.geometry
+        faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
+        if len(faces):
+            vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
+            corners.append(vertices[faces])
+            rgb = colour(model.by_id(shape.id), marked)
+            if colours_from == "model" and not marked:
+                colours.append(own_colours(geometry, rgb))
+            else:
+                colours.append(np.tile(rgb, (len(faces), 1)))
+            owners.append(np.full(len(faces), len(owners)))
+            drawn.add(shape.guid)
     if not corners:
         raise SystemExit("Nothing to draw: no element in this selection has geometry.")
     return np.concatenate(corners), np.concatenate(colours).astype(float), np.concatenate(owners), drawn

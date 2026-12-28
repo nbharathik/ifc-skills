@@ -25,9 +25,13 @@ import ifcopenshell.geom
 import ifcopenshell.util.classification as classification_util
 import ifcopenshell.util.element as element_util
 import ifcopenshell.util.placement as placement_util
+import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.unit as unit_util
 
-KERNEL = "hybrid-cgal-simple-opencascade"  # faster than the default, and right on open surface models
+FAST = {  # what the faster geometry engine draws right
+    "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
+    "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
+}
 TOLERANCE = 0.001  # metres
 UNIT_OF = {
     "LENGTHUNIT": ("LengthMeasure", "QuantityLength"), "AREAUNIT": ("AreaMeasure", "QuantityArea"),
@@ -59,6 +63,57 @@ def kind_of(measure):
     return None
 
 
+Shape = collections.namedtuple("Shape", "area volume centre spread closed box")
+
+
+def measured(geometry):
+    """What a triangulated shape is like, in numbers that do not depend on the triangles."""
+    faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
+    t = np.array(geometry.verts, dtype=float).reshape(-1, 3)[faces]
+    normals = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]) / 2
+    area = np.linalg.norm(normals, axis=1)
+    total = area.sum()
+    if not total:
+        return None
+    centre = (t.mean(1) * area[:, None]).sum(0) / total
+    c = t - centre
+    moment = c.mean(1).T @ normals  # for a closed surface: the volume times the unit matrix
+    volume = abs(np.trace(moment)) / 3
+    s = c.sum(1)
+    spread = np.einsum("n,nki,nkj->ij", area, c, c) + np.einsum("n,ni,nj->ij", area, s, s)
+    closed = abs(abs(moment) - volume * np.eye(3)).max() <= 0.02 * volume
+    box = np.array((t.min((0, 1)), t.max((0, 1))))
+    return Shape(float(total), float(volume), centre, spread / (12 * total), bool(closed), box)
+
+
+def drawn_as(element):
+    """What the body is made of, such as IfcExtrudedAreaSolid or IfcAdvancedBrep."""
+    every = element.Representation.Representations
+    body = [r for r in every if r.RepresentationIdentifier == "Body"] or every
+    return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
+
+
+def shapes(model, elements, settings):
+    """The shape of every element that has one. Keep each in a variable while you read it.
+
+    The faster engine is also right on surface models that the default engine gets wrong. But next to a solid it
+    cannot draw, it leaves that solid out and says nothing. So the default engine gets the elements with other solids.
+    """
+    groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
+    for element in elements:
+        if getattr(element, "Representation", None):
+            groups["opencascade" if drawn_as(element) - FAST else "hybrid-cgal-simple-opencascade"].append(element)
+    for engine, group in groups.items():
+        if group:
+            iterator = ifcopenshell.geom.iterator(
+                settings, model, multiprocessing.cpu_count(), include=group, geometry_library=engine
+            )
+            more = iterator.initialize()
+            while more:
+                yield iterator.get()
+                more = iterator.next()
+
+
 class Model:
     def __init__(self, path, geometry=True):
         self.path, self.file = path, ifcopenshell.open(path)
@@ -72,43 +127,17 @@ class Model:
         self.shapes = self.measure() if geometry else {}
 
     def measure(self):
-        """Per GlobalId: surface area, volume, centre and spread. None depends on the triangulation."""
+        """Entity id -> Shape, for everything that has one."""
         settings = ifcopenshell.geom.settings()
         settings.set("use-world-coords", True)
         settings.set("circle-segments", 64)  # with the default, round shapes come out 2.5 % too small
-        shaped = [e for e in self.items if getattr(e, "Representation", None)]
-        found = {}
-        if not shaped:
-            return found
-        iterator = ifcopenshell.geom.iterator(
-            settings, self.file, multiprocessing.cpu_count(), include=shaped, geometry_library=KERNEL
-        )
-        if not iterator.initialize():
-            return found
-        while True:
-            shape = iterator.get()  # keep the shape alive while its geometry is read
-            geometry = shape.geometry
-            faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
-            if len(faces):
-                t = np.array(geometry.verts, dtype=float).reshape(-1, 3)[faces]
-                normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-                area = np.linalg.norm(normal, axis=1) / 2
-                total = area.sum()
-                if total > 0:
-                    centre = (t.mean(1) * area[:, None]).sum(0) / total
-                    c = t - centre
-                    volume = abs(np.einsum("ij,ij->i", c[:, 0], np.cross(c[:, 1], c[:, 2])).sum() / 6)
-                    s = c.sum(1)
-                    spread = np.einsum("n,nki,nkj->ij", area, c, c) + np.einsum("n,ni,nj->ij", area, s, s)
-                    found[shape.guid] = (float(total), float(volume), centre, spread / (12 * total))
-            if not iterator.next():
-                break
-        return found
+        found = {shape.id: measured(shape.geometry) for shape in shapes(self.file, self.items, settings)}
+        return {key: shape for key, shape in found.items() if shape}
 
     def place(self, item):
         """Where the item is, in metres: the centre of its shape, or else its placement."""
-        if item.GlobalId in self.shapes:
-            return self.shapes[item.GlobalId][2]
+        if item.id() in self.shapes:
+            return self.shapes[item.id()].centre
         placement = getattr(item, "ObjectPlacement", None)
         if placement is None:
             return None
@@ -195,7 +224,9 @@ class Model:
             return None
         if m.is_a("IfcMaterialLayerSet"):
             unit = self.factor["LENGTHUNIT"]
-            return [[x.Material.Name if x.Material else None, round(x.LayerThickness * unit, 6)] for x in m.MaterialLayers]
+            return [
+                [x.Material.Name if x.Material else None, round(x.LayerThickness * unit, 6)] for x in m.MaterialLayers
+            ]
         names = [getattr(m, "Name", None)]
         for members in ("MaterialConstituents", "MaterialProfiles"):
             if getattr(m, members, None):
@@ -224,13 +255,14 @@ def family(item):
 def match(old, new):
     """Pairs of items that are the same thing, and how each pair was found."""
     pairs, how = [], collections.Counter()
-    left = {i.GlobalId: i for i in old.items}
-    right = {i.GlobalId: i for i in new.items}
-    for guid in [g for g in left if g in right]:
-        pairs.append((left.pop(guid), right.pop(guid)))
-        how["GlobalId"] += 1
+    left, right = {i.id(): i for i in old.items}, {i.id(): i for i in new.items}
+
+    def pair(a, b, label):
+        pairs.append((left.pop(a.id()), right.pop(b.id())))
+        how[label] += 1
 
     def by(key, label):
+        """Pair what has the same key, if it is the only one of its file."""
         a, b = collections.defaultdict(list), collections.defaultdict(list)
         for source, table in ((left, a), (right, b)):
             for item in source.values():
@@ -238,9 +270,9 @@ def match(old, new):
                     table[k].append(item)
         for k in a:
             if len(a[k]) == 1 and len(b.get(k, ())) == 1:
-                pairs.append((left.pop(a[k][0].GlobalId), right.pop(b[k][0].GlobalId)))
-                how[label] += 1
+                pair(a[k][0], b[k][0], label)
 
+    by(lambda i: i.GlobalId, "GlobalId")
     by(lambda i: (family(i), i.Tag) if getattr(i, "Tag", None) else None, "Tag")
     candidates = collections.defaultdict(list)
     for item in right.values():
@@ -248,24 +280,57 @@ def match(old, new):
             candidates[(family(item), item.Name)].append((where, item))
     for item in [i for i in left.values() if i.is_a("IfcElement")]:
         where = old.place(item)
-        near = [(np.abs(p - where).max(), i.GlobalId) for p, i in candidates[(family(item), item.Name)]
-                if where is not None and i.GlobalId in right]
+        near = [(np.abs(p - where).max(), i.id()) for p, i in candidates[(family(item), item.Name)]
+                if where is not None and i.id() in right]
         if near and min(near)[0] <= 0.01:
-            pairs.append((left.pop(item.GlobalId), right.pop(min(near)[1])))
-            how["place"] += 1
+            pair(item, right[min(near)[1]], "place")
 
     # Types often get new ids and share names, so follow their elements first.
     follow = collections.defaultdict(set)
     for a, b in pairs:
         x, y = (element_util.get_type(i) if i.is_a("IfcElement") else None for i in (a, b))
-        if x and y and x.GlobalId in left and y.GlobalId in right and family(x) == family(y):
-            follow[x.GlobalId].add(y.GlobalId)
+        if x and y and x.id() in left and y.id() in right and family(x) == family(y):
+            follow[x.id()].add(y.id())
     for x, ys in follow.items():
         if len(ys) == 1 and (y := ys.pop()) in right:
-            pairs.append((left.pop(x), right.pop(y)))
-            how["its elements"] += 1
+            pair(left[x], right[y], "its elements")
     by(lambda i: (i.is_a(), i.Name) if i.Name and not i.is_a("IfcElement") else None, "name")
     return pairs, how, list(left.values()), list(right.values())
+
+
+def alike(a, b):
+    """Whether two entities, or tuples of them, say exactly the same, whatever their numbers in the files are."""
+    todo, seen = [(a, b)], set()
+    while todo:
+        a, b = todo.pop()
+        if isinstance(a, ifcopenshell.entity_instance) and isinstance(b, ifcopenshell.entity_instance):
+            if a.id() and (a.id(), b.id()) in seen:
+                continue
+            seen.add((a.id(), b.id()))
+            if a.is_a() != b.is_a():
+                return False
+            todo += zip(a, b)
+        elif isinstance(a, tuple) and isinstance(b, tuple):
+            if len(a) != len(b):
+                return False
+            todo += zip(a, b)
+        elif a != b:
+            return False
+    return True
+
+
+def drawn_alike(a, b):
+    """Whether both files define this shape in the same words. Then it has not changed, even if the measurements
+    differ: for a few curved members IfcOpenShell makes a different mesh in every run."""
+    def drawing(element):
+        found, whole = [element], element
+        while whole is not None:  # an opening in the whole cuts its parts as well
+            found += [r.RelatedOpeningElement for r in getattr(whole, "HasOpenings", ())]
+            found += [r.RelatedFeatureElement for r in getattr(whole, "HasProjections", ())]
+            whole = element_util.get_aggregate(whole)
+        return tuple(getattr(e, part) for e in found for part in ("ObjectPlacement", "Representation"))
+
+    return alike(drawing(a), drawing(b))
 
 
 def shape_change(a, b):
@@ -273,13 +338,15 @@ def shape_change(a, b):
         return None
     if a is None or b is None:
         return "shape", "none" if a is None else "present", "none" if b is None else "present"
-    size = np.sqrt(a[0])
-    if abs(a[0] - b[0]) > TOLERANCE * size or abs(a[1] - b[1]) > TOLERANCE * a[0]:
-        return ("shape", {"area_m2": round(a[0], 4), "volume_m3": round(a[1], 4)},
-                {"area_m2": round(b[0], 4), "volume_m3": round(b[1], 4)})
-    if np.abs(a[2] - b[2]).max() > TOLERANCE:
-        return "position", [round(float(v), 4) for v in a[2]], [round(float(v), 4) for v in b[2]]
-    if np.abs(a[3] - b[3]).max() > TOLERANCE * size:
+    size = np.sqrt(a.area)
+    if abs(a.area - b.area) > TOLERANCE * size or abs(a.volume - b.volume) > TOLERANCE * a.area:
+        return "shape", *({
+            "size_m": [round(float(v), 3) for v in s.box[1] - s.box[0]], "area_m2": round(s.area, 4),
+            **({"volume_m3": round(s.volume, 4)} if s.closed else {}),
+        } for s in (a, b))
+    if np.abs(a.centre - b.centre).max() > TOLERANCE:
+        return "position", [round(float(v), 4) for v in a.centre], [round(float(v), 4) for v in b.centre]
+    if np.abs(a.spread - b.spread).max() > TOLERANCE * size:
         return "orientation", "as drawn before", "turned or mirrored in place"
     return None
 
@@ -287,14 +354,20 @@ def shape_change(a, b):
 def compare(old_path, new_path, geometry=True):
     old, new = Model(old_path, geometry), Model(new_path, geometry)
     pairs, how, gone, fresh = match(old, new)
-    changes, moves = [], collections.Counter()
+    changes, moves, redrawn = [], collections.Counter(), collections.Counter()
+    same_units = alike(*(tuple(model.file.by_type("IfcUnitAssignment")) for model in (old, new)))
     for a, b in pairs:
         before, after = old.describe(a), new.describe(b)
         found = [(k, before.get(k), after.get(k)) for k in {**before, **after} if not same(before.get(k), after.get(k))]
         if geometry:
-            moved = shape_change(old.shapes.get(a.GlobalId), new.shapes.get(b.GlobalId))
-            if moved:
+            x, y = old.shapes.get(a.id()), new.shapes.get(b.id())
+            moved = shape_change(x, y)
+            if moved and not (moved[0] == "shape" and same_units and drawn_alike(a, b)):
                 found.append(moved)
+                was, now = (drawn_as(a), drawn_as(b)) if moved[0] == "shape" and x and y else (None, None)
+                if was and now and not was & now:
+                    moved[1]["drawn_as"], moved[2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
+                    redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
                 if moved[0] == "position":
                     moves[tuple(round(y - x, 2) for x, y in zip(moved[1], moved[2]))] += 1
         elif not a.is_a("IfcTypeObject"):
@@ -321,10 +394,21 @@ def compare(old_path, new_path, geometry=True):
         warnings.append("The exporter did not keep GlobalIds. Most elements were matched another way; see matched_by.")
     if moves and moves.most_common(1)[0][1] > 0.8 * max(len(elements), 1):
         warnings.append(f"The whole model was shifted by {moves.most_common(1)[0][0]} m; this is one change, not many.")
+    if sum(redrawn.values()):
+        shapes = sum(c["what"] == "shape" for i in changes for c in i["changes"])
+        warnings.append(f"{sum(redrawn.values())} of {shapes} changed shapes still fill the same box but are drawn in "
+                        f"another way, mostly {redrawn.most_common(1)[0][0]}. That is usually the export and not the "
+                        "design, so look at one before you report them.")
     if old.factor["LENGTHUNIT"] != new.factor["LENGTHUNIT"]:
         warnings.append("The two files use different length units. Values were compared in SI units.")
+    for model in (old, new):
+        twice = sum(n for n in collections.Counter(i.GlobalId for i in model.items).values() if n > 1)
+        if twice:
+            warnings.append(f"{os.path.basename(model.path)}: {twice} items share their GlobalId with another one, "
+                            "which IFC forbids. They were matched by Tag, place or name, or else count as added or "
+                            "deleted.")
     lost = collections.Counter(
-        a.is_a() for a, b in pairs if a.GlobalId in old.shapes and b.GlobalId not in new.shapes)
+        a.is_a() for a, b in pairs if a.id() in old.shapes and b.id() not in new.shapes)
     if lost:
         warnings.append(f"These had a shape in the old file and have none in the new one: {dict(lost)}")
 

@@ -31,10 +31,14 @@ import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
 import ifcopenshell.util.placement as placement_util
+import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.unit as unit_util
 import ifcopenshell.validate
 
-KERNEL = "hybrid-cgal-simple-opencascade"
+FAST = {  # what the faster geometry engine draws right
+    "IfcExtrudedAreaSolid", "IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace", "IfcFacetedBrep",
+    "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
+}
 # Sensible sizes in metres: (smallest, largest) for the thinnest side and for the height.
 SIZES = {
     "IfcDoor": ((0.02, 1.0), (1.5, 8.0)), "IfcWindow": ((0.01, 1.5), (0.15, 12.0)),
@@ -43,29 +47,48 @@ SIZES = {
 }
 
 
+def drawn_as(element):
+    """What the body is made of, such as IfcExtrudedAreaSolid or IfcAdvancedBrep."""
+    every = element.Representation.Representations
+    body = [r for r in every if r.RepresentationIdentifier == "Body"] or every
+    return {item.is_a() for r in body for item in representation_util.resolve_base_items(r)}
+
+
+def shapes(model, elements, settings):
+    """The shape of every element that has one. Keep each in a variable while you read it.
+
+    The faster engine is also right on surface models that the default engine gets wrong. But next to a solid it
+    cannot draw, it leaves that solid out and says nothing. So the default engine gets the elements with other solids.
+    """
+    groups = {"hybrid-cgal-simple-opencascade": [], "opencascade": []}
+    for element in elements:
+        if getattr(element, "Representation", None):
+            groups["opencascade" if drawn_as(element) - FAST else "hybrid-cgal-simple-opencascade"].append(element)
+    for engine, group in groups.items():
+        if group:
+            iterator = ifcopenshell.geom.iterator(
+                settings, model, multiprocessing.cpu_count(), include=group, geometry_library=engine
+            )
+            more = iterator.initialize()
+            while more:
+                yield iterator.get()
+                more = iterator.next()
+
+
 def world_shapes(model, elements, openings=True):
     """GlobalId -> (lowest corner, highest corner, volume), in metres."""
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     settings.set("disable-opening-subtractions", not openings)
     found = {}
-    elements = [e for e in elements if getattr(e, "Representation", None)]
-    if not elements:
-        return found
-    iterator = ifcopenshell.geom.iterator(
-        settings, model, multiprocessing.cpu_count(), include=elements, geometry_library=KERNEL)
-    if not iterator.initialize():
-        return found
-    while True:
-        shape = iterator.get()  # keep the shape alive while its geometry is read
+    for shape in shapes(model, elements, settings):
         faces = np.array(shape.geometry.faces, dtype=int).reshape(-1, 3)
         if len(faces):
             v = np.array(shape.geometry.verts, dtype=float).reshape(-1, 3)
             t = v[faces] - v.mean(0)
             volume = abs(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6)
             found[shape.guid] = (v.min(0), v.max(0), float(volume))
-        if not iterator.next():
-            return found
+    return found
 
 
 def overlaps(model, elements, shapes, tolerance=0.01):

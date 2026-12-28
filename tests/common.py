@@ -10,6 +10,7 @@ import tempfile
 
 with contextlib.redirect_stdout(io.StringIO()):  # IfcOpenShell prints a note when networkx is missing
     import ifcopenshell
+    import ifcopenshell.api.material
     import models
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -88,3 +89,50 @@ def volumes(model, elements, settings=(), **engine):
         points = np.array(shape.geometry.verts).reshape(-1, 3)
         found[element.GlobalId] = (ifcopenshell.util.shape.get_volume(shape.geometry), points.min(0), points.max(0))
     return found
+
+
+def rectangle(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def drawn(b, cls, name, *solids, height=3.0, layers=None, at=None):
+    """An element made of upright solids. Each is given by the corners of its plan; everything is in metres."""
+    items = []
+    for corners in solids:
+        points = [b.m.create_entity("IfcCartesianPoint", (float(x * b.k), float(y * b.k))) for x, y in corners]
+        line = b.m.create_entity("IfcPolyline", [*points, points[0]])
+        profile = b.m.create_entity("IfcArbitraryClosedProfileDef", "AREA", None, line)
+        place = b.m.create_entity("IfcAxis2Placement3D", b.m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0)))
+        up = b.m.create_entity("IfcDirection", (0.0, 0.0, 1.0))
+        items.append(b.m.create_entity("IfcExtrudedAreaSolid", profile, place, up, height * b.k))
+    element = b.make(cls, name, b.storey, at)
+    b.shape(element, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SweptSolid", items))
+    if layers:
+        api = ifcopenshell.api.material
+        layer_set = api.add_material_set(b.m, name=name, set_type="IfcMaterialLayerSet")
+        layer = api.add_layer(b.m, layer_set=layer_set, material=api.add_material(b.m, name=name))
+        layer.LayerThickness = layers * b.k
+        api.assign_material(b.m, products=[element], type="IfcMaterialLayerSet", material=layer_set)
+    return element
+
+
+def bench(schema="IFC4", unit="mm"):
+    """An empty storey to put odd shapes on."""
+    b = quiet(models.Builder, schema, unit)
+    b.storey = b.make("IfcBuildingStorey", "Ground", at=models.matrix())
+    return b
+
+
+def add_ring(b, element, radians=1.5):
+    """Give an element a second solid that is revolved: 0.3 m3 for 1.5 radians. Returns that solid."""
+    entity, shape = b.m.create_entity, element.Representation.Representations[0]
+    upright = shape.Items[0]
+    corners = rectangle(5, 0, 5.2, 0.2 / 1.02)
+    points = [entity("IfcCartesianPoint", (float(x * b.k), float(y * b.k))) for x, y in corners]
+    profile = entity("IfcArbitraryClosedProfileDef", "AREA", None, entity("IfcPolyline", [*points, points[0]]))
+    axis = entity(
+        "IfcAxis1Placement", entity("IfcCartesianPoint", (0.0, 0.0, 0.0)), entity("IfcDirection", (0.0, 1.0, 0.0))
+    )
+    solid = entity("IfcRevolvedAreaSolid", profile, upright.Position, axis, float(radians))
+    shape.Items = [upright, solid]
+    return solid

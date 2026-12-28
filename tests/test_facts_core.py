@@ -12,7 +12,7 @@ import sys
 
 import numpy as np
 import pytest
-from common import TEMP, VERSION, build, house_file, named, quiet, save, volumes
+from common import TEMP, VERSION, add_ring, bench, build, drawn, house_file, named, quiet, rectangle, save, volumes
 
 import ifcopenshell
 import ifcopenshell.api
@@ -23,11 +23,13 @@ import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
 import ifcopenshell.util.geolocation as geolocation
 import ifcopenshell.util.placement as placement_util
+import ifcopenshell.util.shape as shape_util
 import ifcopenshell.util.unit as unit_util
 import ifcopenshell.validate
 
 api = ifcopenshell.api
 OLD = VERSION < (0, 9, 0)
+FASTER = "hybrid-cgal-simple-opencascade"
 
 
 def empty(schema="IFC4"):
@@ -111,6 +113,45 @@ def test_fast_engine_gives_the_same_shapes():
         model, [model.by_guid(duct)], {"circle-segments": 16}, geometry_library="hybrid-cgal-simple-opencascade"
     )
     assert coarse[duct][0] == pytest.approx(true * 0.9745, rel=1e-3) and fast[duct][0] == pytest.approx(true, rel=2e-3)
+
+
+@pytest.mark.parametrize("threads, wrong", [(1, 2.3), (2, 1.0), (4, 1.0)])
+def test_fast_engine_doubles_or_loses_solids_next_to_one_it_cannot_draw(threads, wrong):
+    """A cube of 1 m3 and a revolved part of 0.3 m3: with one thread the cube is there twice, with more the revolved
+    part is missing. This is why the programs have shapes()."""
+    b = bench()
+    element = drawn(b, "IfcBuildingElementProxy", "Mixed", rectangle(0, 0, 1, 1), height=1.0)
+    add_ring(b, element)
+    b.done()
+    assert volumes(b.m, [element])[element.GlobalId][0] == pytest.approx(1.3, abs=0.005)
+    assert volumes(b.m, [element], geometry_library=FASTER)[element.GlobalId][0] == pytest.approx(2.3, abs=0.005)
+    settings = ifcopenshell.geom.settings()
+    iterator = ifcopenshell.geom.iterator(settings, b.m, threads, include=[element], geometry_library=FASTER)
+    assert iterator.initialize()
+    shape = iterator.get()
+    assert shape_util.get_volume(shape.geometry) == pytest.approx(wrong, abs=0.005)
+
+
+def test_default_engine_is_wrong_on_surface_models_with_faces_turned_round():
+    b = bench()
+    corners = [
+        b.m.create_entity("IfcCartesianPoint", [float(v * b.k) for v in (x, y, z)])
+        for z in (0, 1) for x, y in rectangle(0, 0, 1, 1)
+    ]
+    sides = [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    sides[1] = sides[1][::-1]  # the top
+    faces = [
+        b.m.create_entity("IfcFace", [b.m.create_entity(
+            "IfcFaceOuterBound", b.m.create_entity("IfcPolyLoop", [corners[i] for i in side]), True
+        )])
+        for side in sides
+    ]
+    surface = b.m.create_entity("IfcFaceBasedSurfaceModel", [b.m.create_entity("IfcConnectedFaceSet", faces)])
+    cube = b.make("IfcBuildingElementProxy", "Cube", b.storey, np.eye(4))
+    b.shape(cube, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [surface]))
+    b.done()
+    default, fast = (volumes(b.m, [cube], **k)[cube.GlobalId][0] for k in ({}, {"geometry_library": FASTER}))
+    assert (default, fast) == (pytest.approx(1 / 3), pytest.approx(1.0))
 
 
 def test_by_type_returns_a_list_or_a_tuple():

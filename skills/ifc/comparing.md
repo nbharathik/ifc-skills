@@ -29,7 +29,9 @@ opening sizes.
 5. `types`. A change on a type is counted once, with `elements_affected`.
 6. `not_compared`. Pass this on when the user asks about those things.
 
-The file from `--out` has every change with old and new values and GlobalIds.
+The file from `--out` has every change with old and new values and GlobalIds. For
+a changed shape these are its size along x, y and z, its area, and its volume if
+the shape is closed.
 
 **Report what a person would act on first**: what is gone, new, moved or resized,
 by class and storey; then changed data; then export noise in one line. Give the
@@ -42,7 +44,9 @@ GlobalId with every name.
 | IfcDiff with its defaults | 0.8 compares shapes only, 0.9 shapes and attributes. A changed property, storey or material comes back as "no change" |
 | IfcDiff 0.8 with `container` or `aggregate` | every element is reported as changed, even between two identical files |
 | Opening sizes and materials | IfcDiff never reports them. A door opening 30 cm taller is "no change" |
-| Exporters that write new GlobalIds | comparing by GlobalId alone turns one unchanged building into "854 deleted, 1025 added" |
+| Exporters that write new GlobalIds | comparing by GlobalId alone reports every element as deleted and added again, although the building is the same |
+| GlobalIds used twice | a list kept by GlobalId loses one of the two elements without a message |
+| Exporters that draw shapes in another way | in two versions of a public heating model 458 shapes differ, but 413 of them still fill the same box: faces instead of solids. `warnings` says so, and these changes have `drawn_as` |
 | Different length units | raw numbers differ by 1000 although nothing moved |
 | The whole model shifted | that is one change, not one per element |
 | Different schemas | classes are renamed (`IfcWallStandardCase` to `IfcWall`) and proxies become real classes; both are worth one line each |

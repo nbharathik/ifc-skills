@@ -1,6 +1,7 @@
 """The repository fits together: versions, links, sizes, manifests, house style."""
 
 import ast
+import collections
 import json
 import re
 import subprocess
@@ -105,3 +106,21 @@ def test_unit_helper_is_the_same_everywhere():
         function = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "si_factor")
         bodies.add(ast.dump(ast.Module(function.body[1:], [])))  # without the docstring
     assert len(bodies) == 1
+
+
+def test_shape_helper_is_the_same_everywhere():
+    """shapes() gives every element to the geometry engine that can draw it. Nothing else may use the faster one."""
+    engine, copies = "hybrid-cgal-simple-opencascade", collections.defaultdict(list)
+    for path in PROGRAMS:
+        source = path.read_text(encoding="utf-8")
+        if engine in source:
+            parts = {
+                getattr(n, "name", None) or getattr(n.targets[0], "id", None): ast.get_source_segment(source, n)
+                for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.Assign))
+            }
+            assert source.count(engine) == parts["shapes"].count(engine), path.name
+            for name in ("FAST", "drawn_as", "shapes"):
+                copies[name].append(parts[name])
+    assert {name: (len(all_), len(set(all_))) for name, all_ in copies.items()} == {
+        "FAST": (4, 1), "drawn_as": (4, 1), "shapes": (4, 1),
+    }

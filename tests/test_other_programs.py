@@ -75,6 +75,9 @@ def test_snapshot_draws_every_view():
         assert image.shape == (450, 600, 3) and 0.15 < share(image) < 0.95, view
         seen.add(image.tobytes())
     assert len(seen) == 8
+    call = [sys.executable, str(SKILLS / "ifc/scripts/snapshot.py"), house_file()[0], str(TEMP / "x.png")]
+    refused = subprocess.run([*call, "--view", "right"], capture_output=True, text=True)
+    assert refused.returncode != 0 and "north, east, west" in refused.stderr and "Traceback" not in refused.stderr
 
 
 def test_snapshot_marks_and_filters():

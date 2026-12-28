@@ -148,6 +148,8 @@ python <ifc skill folder>/scripts/snapshot.py model.ifc out.png --view iso --col
 python <ifc skill folder>/scripts/snapshot.py model.ifc plan.png --view top --storey "Ground Floor" --cut 1.2
 ```
 
+The other views are `iso-back`, `north`, `south`, `east` and `west`.
+
 `check_model.py` finds wrong sizes, missing storeys and shapes, doors outside walls,
 openings that cut nothing, overlaps, duplicates, floating parts and schema errors.
 Fix the cause in the script and build again; do not patch the IFC.
@@ -159,4 +161,6 @@ numbers say that it is what the user asked for.
 
 Finally read a few totals back from the file (floor area, wall area with
 `takeoff.py` from the `ifc` skill, number of elements per class) and compare them
-with your own sums from step 1.
+with your own sums from step 1. In a script of your own, keep the shape in a variable:
+`shape = create_shape(settings, element)`, then `shape.geometry`. In one line it fails
+on 0.8.

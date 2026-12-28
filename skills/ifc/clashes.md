@@ -54,8 +54,8 @@ check, so a duct through a proper opening is no clash.
 1. Remove what is meant to be: a door in its wall, parts of one assembly, a
    hanger and its pipe, insulation around the same pipe.
 2. Group by the element that has to give way, usually the wall or the slab. In one
-   real building 82 pairs were 58 walls and 69 ducts.
-3. Give the tolerance, the classes checked and the number left out: "58 walls are
+   public building 82 pairs were 42 walls with 72 ducts and fittings.
+3. Give the tolerance, the classes checked and the number left out: "42 walls are
    pierced by ducts without an opening, checked with 1 cm tolerance; 6 door
    contacts ignored."
 4. Offer the result as BCF (`issues.md`), one issue per wall or per area.

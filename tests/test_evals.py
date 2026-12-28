@@ -75,15 +75,26 @@ def test_case_is_complete(case):
         assert "scaffold_script: model.sh" in (folder / "case.yaml").read_text(encoding="utf-8")
 
 
-# A right answer, and the wrong ones people and programs usually give.
+# A right answer or several, and the wrong ones people and programs usually give.
 ANSWERS = {
     "missing-fire-rating": (
         "2 of 9 walls: Wall G Inner and Wall 1 West.",
         ["All walls have no fire rating.", "Only Wall G Inner."],
     ),
     "net-wall-area": (
-        "198.15 m² net, measured from the shapes. Stored quantities cover only 5 of 9 walls.",
-        ["107.07 m²", "The total is 210.6 m²."],
+        [
+            "198.15 m² net, measured from the shapes. Stored quantities cover only 5 of 9 walls.",
+            "The net wall area is **198.15 m²**.\n| Ground Floor | 5 | 107.07 m² | stored |\n"
+            "| First Floor | 4 | 91.08 m² | measured from the shapes, because these walls have no stored quantities |",
+            "**198.15 m²**. I did not use the stored quantities because only the 5 ground floor walls have them.",
+            "198.15 m². Do not use 107.07 m²: it adds up the stored quantities and leaves out the whole first floor.",
+        ],
+        [
+            "107.07 m²",
+            "The total is 210.6 m².",
+            "198.15 m² for the 4 walls in the north and the others.",
+            "198.15 m²: 5 walls with 107.07 m² on the ground floor and 4 with 91.08 m² on the first floor.",
+        ],
     ),
     "area-in-square-millimetres": ("107.07 m² on 5 walls.", ["107,070 m²", "107070.0 m2", "0.107 m²"]),
     "column-weight": ("318.5 kg for three columns.", ["318,500 kg", "318500 kg", "318.5 t"]),
@@ -104,7 +115,8 @@ ANSWERS = {
 @pytest.mark.parametrize("case", ANSWERS)
 def test_graders_tell_right_from_wrong(case):
     right, wrong = ANSWERS[case]
-    assert all(verdicts(case, right).values()), verdicts(case, right)
+    for answer in [right] if isinstance(right, str) else right:
+        assert all(verdicts(case, answer).values()), (answer, verdicts(case, answer))
     for answer in wrong:
         assert not all(verdicts(case, answer).values()), answer
 

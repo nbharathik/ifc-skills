@@ -137,7 +137,11 @@ def triangles(model, elements, marked, colours_from="class"):
 
 
 def camera(view):
-    azimuth, elevation = VIEWS.get(view) or tuple(float(x) for x in view.split(","))
+    try:
+        azimuth, elevation = VIEWS.get(view) or [float(x) for x in view.split(",")]
+    except ValueError:
+        names = ", ".join(VIEWS)
+        raise SystemExit(f"No view is called {view!r}. Use {names}, or azimuth,elevation such as 200,20") from None
     a, e = math.radians(azimuth), math.radians(elevation)
     towards = np.array([math.cos(a) * math.cos(e), math.sin(a) * math.cos(e), math.sin(e)])
     right = np.array([-math.sin(a), math.cos(a), 0.0])
@@ -226,9 +230,8 @@ def draw(
             return any(e.is_a(c) for c in only)
         return not any(e.is_a(c) for c in (*SKIP, *hide))
 
-    elements = [e for e in elements if wanted(e)]
+    basis, elements = camera(view), [e for e in elements if wanted(e)]
     corners, colours, owners, drawn = triangles(model, elements, set(marked), colours_from)
-    basis = camera(view)
     if cut is not None:
         below = corners[:, :, 2].min(1) <= base + cut
         corners, colours, owners = corners[below], colours[below], owners[below]

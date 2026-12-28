@@ -91,7 +91,7 @@ Restrictions: `{"enumeration": [...]}`, `{"pattern": "F[0-9]+"}`, and
 | Class names | upper case, exact, no subclasses. IFC2X3 files often use `IFCWALLSTANDARDCASE`; list both with an enumeration |
 | Services in IFC2X3 | `IFCDUCTSEGMENT` finds an `IfcFlowSegment` whose type is an `IfcDuctSegmentType`. Without such a type it finds nothing |
 | Numbers | always SI: metres, square metres, W/(m²K). A 900 mm door is `0.9` |
-| `OverallWidth` and other attributes | IfcTester compares them in the units of the file. Prefer the quantity, such as `Qto_DoorBaseQuantities.Width` |
+| `OverallWidth` and other attributes | the standard wants metres here too, but IfcTester compares them in the units of the file, so `0.9` accepts every door of a millimetre file. Never write `900` instead: a checker that follows the standard would then refuse every door. Ask for the quantity, such as `Qto_DoorBaseQuantities.Width` with `0.9`. If the test model does not have it, say that the exporter must write it, and prove the rule on a model that does |
 | Patterns | must match the whole value. `F9` does not match `F90` |
 | `ifcVersion` | IfcTester ignores it unless you call `validate(model, should_filter_version=True)` |
 | Values on the type | count for every element of that type |
@@ -117,7 +117,9 @@ requirement in memory to see whether the rule notices. Verdicts:
   of a pattern that matches everything.
 - **partly**: could not be broken automatically; the note says why. Test it by hand.
 
-Deliver only when every rule is proven, or say which ones are not and why.
+Deliver only when every rule is proven, or say which ones are not and why. The check
+asks www.w3.org for three public files of the XML standard. If that is blocked, the
+result is the same.
 
 ## 5. Know the checker
 

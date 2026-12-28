@@ -14,11 +14,21 @@ mm², new GlobalIds in the second version, a fire rating that sits on the type.
   or API account.
 - Linux, macOS, or WSL2 on Windows. On Linux also `bubblewrap` and `socat`, because the
   agent's shell commands run in a sandbox.
-- A Python with IfcOpenShell first in your `PATH`, plus
-  `ifcpatch`, `ifccsv`, `ifctester` and `bcf-client` in the same version. The sandbox
-  cannot read your home folder, so put that Python somewhere else, for example
-  `python3 -m venv /tmp/ifc-evals`. If the agent cannot open the skill files either,
-  clone the repository outside your home folder as well.
+- A Python with IfcOpenShell first in your `PATH`, plus `ifcpatch`, `ifccsv`,
+  `ifctester` and `bcf-client` in the same version, and `pytest`. The sandbox
+  can read neither your home folder nor `/tmp`, so put that Python somewhere else, such
+  as `/opt/ifc-evals`. If the agent cannot open the skill files either, clone the
+  repository outside your home folder as well.
+- On Linux, a `TMPDIR` outside `/tmp`. Otherwise the agent cannot write into its own
+  folder (seen with version 2.1.358).
+
+```bash
+sudo mkdir /opt/ifc-evals && sudo chown "$USER" /opt/ifc-evals
+python3 -m venv /opt/ifc-evals && mkdir /opt/ifc-evals/tmp
+/opt/ifc-evals/bin/python -m pip install ifcopenshell==0.8.5 ifcpatch==0.8.5 \
+  ifccsv==0.8.5 ifctester==0.8.5 bcf-client==0.8.5 pytest
+export PATH=/opt/ifc-evals/bin:$PATH TMPDIR=/opt/ifc-evals/tmp
+```
 
 **Run it** from the root of the repository. Start with one case:
 
@@ -34,9 +44,14 @@ claude plugin eval . --scaffold --allow-tools Bash Write Edit --tag ifc-ids
 claude plugin eval . --scaffold --allow-tools Bash Write Edit --max-cost-usd 20
 ```
 
+One run of all 14 cases with the plugin cost about 2 US dollars in December 2026.
+
 `--scaffold` lets each case build its model with `make_model.py`. The report shows the
 score with the plugin, without it, and the difference. `skill-fired` tells you whether
 the right skill started; it is shown but not counted.
+
+The report goes to `evals/results/`, which git ignores. Some accounts also upload it;
+add `--no-publish` to keep it on your computer.
 
 **Add a case** when an agent gets something wrong: a folder with `prompt.md`, worded
 the way a user would ask, and at least one grader for the result. Add a right and a

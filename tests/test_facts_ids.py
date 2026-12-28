@@ -1,7 +1,11 @@
 """What ifc-ids/SKILL.md says about IfcTester is true. See test_facts_core.py."""
 
+import json
+import subprocess
+import sys
+
 import pytest
-from common import VERSION, build, house_file
+from common import SKILLS, VERSION, build, house_file
 from ifctester import ids
 from ifctester.ids import Attribute, Entity, Property, Restriction
 
@@ -96,6 +100,30 @@ def test_quantities_are_compared_in_metres_but_attributes_in_file_units():
         [Attribute("OverallWidth", Restriction(options={"minInclusive": low, "maxInclusive": high}, base="double"))],
     )[0]
     assert door("800", "1100") is True and door("0.8", "1.1") is False
+    assert door("1.1", "99999") is True, "a lower limit in metres accepts every door"
+
+
+def test_the_xml_check_needs_no_network(tmp_path):
+    walls, rules = ids.Specification(name="Walls", ifcVersion=["IFC4"]), ids.Ids(title="Walls")
+    walls.applicability, walls.requirements, rules.specifications = [Entity("IFCWALL")], [rating()], [walls]
+    rules.to_xml(str(tmp_path / "good.ids"))
+    broken = (tmp_path / "good.ids").read_text(encoding="utf-8").replace("name>", "title>")
+    (tmp_path / "bad.ids").write_text(broken, encoding="utf-8")
+    code = """if True:
+        import runpy, sys, urllib.parse
+        def blocked(event, args):
+            if event == "urllib.Request" and not args[0].startswith("file:"):
+                print("asked", urllib.parse.urlsplit(args[0]).hostname, file=sys.stderr)
+            if event in ("socket.getaddrinfo", "socket.connect"):
+                raise OSError("no network")
+        sys.addaudithook(blocked)
+        sys.argv = sys.argv[1:]
+        runpy.run_path(sys.argv[0], run_name="__main__")"""
+    for name, valid in (("good", True), ("bad", False)):
+        program = [str(SKILLS / "ifc-ids/scripts/prove_ids.py"), str(tmp_path / f"{name}.ids"), str(house_file()[0])]
+        done = subprocess.run([sys.executable, "-c", code, *program], capture_output=True, encoding="utf-8")
+        assert json.loads(done.stdout)["valid_file"] is valid, done.stderr[-500:]
+        assert {line for line in done.stderr.splitlines() if line.startswith("asked")} <= {"asked www.w3.org"}
 
 
 def test_patterns_match_the_whole_value():

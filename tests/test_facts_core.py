@@ -100,6 +100,17 @@ print(round(shape_util.get_volume(geometry), 3))""")
     assert (done.returncode != 0 or values[1:] != ["7.47"]) if OLD else values == ["7.47", "7.47"]
 
 
+def test_elements_need_their_model():
+    """From 0.9 on, an element whose model is no longer in a variable cannot read what belongs to it."""
+    path, _ = house_file()
+    done = python(f"""
+import gc, ifcopenshell, ifcopenshell.util.element as element_util
+wall = ifcopenshell.open({path!r}).by_type("IfcWall")[0]; gc.collect()
+print(sorted(element_util.get_psets(wall)))""")
+    works = done.stdout.strip() == "['Pset_WallCommon', 'Qto_WallBaseQuantities']"
+    assert works == OLD, done.stdout + done.stderr
+
+
 def test_fast_engine_gives_the_same_shapes():
     model, facts = build()
     elements = [e for e in model.by_type("IfcElement") if e.Representation]

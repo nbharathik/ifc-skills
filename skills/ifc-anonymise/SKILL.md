@@ -39,7 +39,7 @@ examples, and the whole `you_decide` part. Do not paste every name into the
 conversation.
 
 `findings.json` is itself a list of everything personal. Keep it in `.ifc-skills/`,
-which git ignores, and delete it when the job is done.
+which the program sets up so that git ignores it, and delete it when the job is done.
 
 `clean_removes` goes away without further questions: people, organisations,
 addresses, location, project names, properties of the project, the site and the
@@ -102,8 +102,10 @@ the texts you replaced may differ.
 
 - The file name often contains the project. So do the folder, the zip archive and
   the pictures that go with it.
-- With `--new-ids`, a file ending in `.ids.json` links the new ids to the old ones.
-  It undoes the anonymisation: keep it inside, never send it along.
+- With `--new-ids`, a file ending in `.ids.json` next to the copy links the new ids to
+  the old ones. It undoes the anonymisation, so never send it along: move it into
+  `.ifc-skills/`. It is the only way back to the old ids, so ask the user whether to
+  keep it, and where.
 - Linked files (textures, documents, other models) are not cleaned.
 - If the shapes sit at map coordinates, deleting the georeferencing does not hide
   the place. Move the model to the origin on the copy first (`cleaning.md` in the

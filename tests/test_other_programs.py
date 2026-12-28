@@ -603,3 +603,13 @@ def test_anonymise_on_the_command_line():
     assert done.returncode == 0 and json.loads(done.stdout)["still_present"] == {}
     refused = subprocess.run([sys.executable, str(tool), "clean", source, source], capture_output=True, text=True)
     assert refused.returncode != 0 and "original must stay" in refused.stderr
+
+
+def test_anonymise_keeps_its_list_out_of_git(tmp_path):
+    """The list holds every name that was found, so `git add .` must not take it along."""
+    tool, scratch = SKILLS / "ifc-anonymise/scripts/anonymise.py", tmp_path / ".ifc-skills"
+    command(tool, "scan", secret_house("IFC4"), "--out", scratch / "findings.json")
+    assert json.loads((scratch / "findings.json").read_text(encoding="utf-8"))["clean_removes"]["people"]
+    assert (scratch / ".gitignore").read_text() == "*\n"
+    command(tool, "scan", secret_house("IFC4"), "--out", tmp_path / "elsewhere/findings.json")
+    assert not (tmp_path / "elsewhere/.gitignore").exists(), "a folder of the user is not changed"

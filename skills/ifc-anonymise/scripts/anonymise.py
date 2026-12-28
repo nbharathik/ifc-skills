@@ -41,7 +41,8 @@ TEXTS = (  # removed from any text; with a group, only the group is
     ("e-mail", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
     ("file path", re.compile(r"(?:[A-Za-z]:\\|\\\\[\w.$-]+\\|/(?:Users|home|Volumes|mnt|media)/)[^'\"<>|]*")),
     ("phone", re.compile(r"\+\d[\d ()/.-]{7,}\d")),
-    ("phone", re.compile(r"\b(?:tel|fon|phone|telefon|telefax|fax|mobile?|handy)\b[ .:]*(\(?\d[\d ()/.-]{4,}\d)", re.I)),
+    ("phone", re.compile(r"\b(?:tel|fon|phone|telefon|telefax|fax|mobile?|handy)\b[ .:]*"
+                         r"(\(?\d[\d ()/.-]{4,}\d)", re.I)),
 )
 LOCAL_PHONE = re.compile(r"(?<![\w.,+/-])\(?0\d{1,5}\)?[ /-]{1,3}\d[\d /-]{4,}\d(?!\w)|"
                          r"(?<![\w-])\(?\d{3}\)?[ -]\d{3}-\d{4}(?![\w-])")
@@ -75,8 +76,8 @@ COMMON = set(  # words of a name that say nothing on their own
     "modell".split("|"))
 ORDINARY = GENERIC | COMMON
 Slot = collections.namedtuple("Slot", "entity index part value attribute property")
-NOT_LISTED = ("Names of storeys, elements, types, materials, layers, systems and property sets are searched for the removed "
-              "names, but not listed. Pictures, linked files and the shapes themselves are not looked at.")
+NOT_LISTED = ("Names of storeys, elements, types, materials, layers, systems and property sets are searched for the "
+              "removed names, but not listed. Pictures, linked files and the shapes themselves are not looked at.")
 
 
 def plain(text):
@@ -487,7 +488,8 @@ def scan(path):
         items = collections.Counter(items).most_common()
         listed[group] = [{"where": where, "value": value, "times": n} for (where, value), n in items]
     return {"file": path, "schema": schema, "clean_removes": listed, "you_decide": decide,
-            "names_of_other_text_properties": others, "software_stays": sorted(programs(model)), "not_listed": NOT_LISTED}
+            "names_of_other_text_properties": others, "software_stays": sorted(programs(model)),
+            "not_listed": NOT_LISTED}
 
 
 def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
@@ -573,6 +575,17 @@ def shortened(report, limit=40, names=150):
     return short
 
 
+def private(path):
+    """Make the folder of a file that must not be shared. Git ignores everything in `.ifc-skills/`."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(folder, ".gitignore")
+    if os.path.basename(folder) == ".ifc-skills" and not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")
+    return path
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -590,13 +603,14 @@ if __name__ == "__main__":
     for each in (look, wipe):
         each.add_argument("--out")
     args = parser.parse_args()
+    out = private(args.out) if args.out else None
     if args.command == "scan":
         report = scan(args.model)
     else:
         groups = tuple(g.strip() for g in args.keep.split(",") if g.strip())
         report = clean(args.model, args.output, args.term, args.property, groups, args.new_ids)
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, ensure_ascii=False)
     print(json.dumps(shortened(report), indent=1, ensure_ascii=False))
     sys.exit(1 if report.get("still_present") else 0)

@@ -145,7 +145,7 @@ References:
 | Answer questions: counts, properties, quantities, materials | *Querying a model* |
 | Explain an IFC class, property set, property or term | *Looking up IFC names* |
 | Check quality | health check, schema validation, IDS (*Querying a model*) |
-| Compare two versions | match elements by GlobalId, then compare attributes, psets and quantities; IfcDiff does this too |
+| Compare two versions | match elements by GlobalId, then compare attributes, psets, quantities, materials and shapes. IfcDiff with its default settings misses changed properties, materials and opening sizes |
 | Export a schedule (CSV, spreadsheet) | query, then write CSV with Python's `csv` module; IfcCSV does this too |
 | Convert geometry (glTF, OBJ, STEP, SVG plans) | IfcConvert, IfcOpenShell's command-line converter, or `ifcopenshell.geom` |
 | Find clashes | IfcClash, or geometry from `ifcopenshell.geom`; say how you measured |
@@ -208,7 +208,9 @@ def emit(obj):
   `python .ifc-skills/ifcs.py exec .ifc-skills/<name>.py` for each script, and
   `close` when done. The model is read once and each answer takes about a
   second. If it prints `"reloaded": true` on stderr, the file changed on disk:
-  tell the user and orient again. If copying is blocked, run the program in
+  tell the user and orient again. A script that changes the model must also save
+  it: afterwards fast mode reads the file again, so a change that was not saved,
+  or an edit that failed halfway, is gone. If copying is blocked, run the program in
   place from the skill folder; if that is blocked too, stay in quick mode,
   which gives the same answers, only more slowly.
 
@@ -227,8 +229,8 @@ Read-only. Orient first, then query, then report.
 
 **Orient** before answering anything, in one script: the schema; project name;
 authoring tool and export date (`model.header.file_name`); the length, area and
-volume units with their SI scale (`unit_util.get_project_unit`,
-`unit_util.calculate_unit_scale`); the storeys; and the number of physical
+volume units with their SI scale (`unit_util.get_project_unit` and `si_factor`
+below); the storeys; and the number of physical
 elements, meaning `IfcElement` excluding `IfcFeatureElement` (openings are
 voids, not things). Add how many of those carry quantity sets
 (`element_util.get_psets(el, qtos_only=True)`), the proxy share
@@ -260,11 +262,29 @@ high proxy share makes every per-class count a lower bound.
 - A quantity's number is its fourth attribute (`q[3]`). Nested
   `IfcPhysicalComplexQuantity` entries (exporters add per-material values) hold
   more quantities in `HasQuantities`.
-- For each quantity: get its own unit (`unit_util.get_property_unit(q, model)`),
-  convert it to the project unit (`unit_util.convert_unit`), then multiply by
-  `unit_util.calculate_unit_scale(model, kind)` for that measure (`LENGTHUNIT`,
-  `AREAUNIT`, `VOLUMEUNIT`, `MASSUNIT`). A unit's `.Name` says `METRE` even in a
-  millimetre file, because the prefix is stored separately.
+- To get metres, square metres, cubic metres or kilograms, multiply each quantity
+  by `si_factor(unit_util.get_property_unit(q, model))`. That is its own unit if it
+  has one, and otherwise the project's:
+
+  ```python
+  def si_factor(unit):
+      """How many metres, square metres, cubic metres or kilograms one unit is."""
+      if unit is None:
+          return 1.0
+      if unit.is_a("IfcConversionBasedUnit"):  # feet, inches, tonnes
+          factor = unit.ConversionFactor
+          return factor.ValueComponent.wrappedValue * si_factor(factor.UnitComponent)
+      prefix = getattr(unit, "Prefix", None)
+      power = {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(unit.Name, 1)
+      factor = (unit_util.get_prefix_multiplier(prefix) if prefix else 1.0) ** power
+      return factor / 1000 if unit.Name == "GRAM" else factor
+  ```
+
+- Use `unit_util.calculate_unit_scale(model)` for lengths only. For masses it
+  counts grams, so a kilogram file gets a factor of 1000. For mm² and mm³ it is
+  wrong before IfcOpenShell 0.9.
+- A unit's `.Name` says `METRE` even in a millimetre file, because the prefix is
+  stored separately.
 - Areas, volumes, weights, counts and lengths add up. Width, depth, height,
   thickness and cross-section area do not: report them as ranges.
 - Gross includes openings, net does not. Say which one you report.

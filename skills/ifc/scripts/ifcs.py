@@ -40,6 +40,15 @@ def forget():
     with contextlib.suppress(OSError):  # Windows: a reader may hold it for a moment
         SESSION.unlink(missing_ok=True)
 
+class Watch:
+    """Takes the place of IfcOpenShell's change log and only remembers that something was changed."""
+    changed = False
+
+    def __getattr__(self, name):
+        def note(*args, **kwargs):
+            self.changed = True
+        return note
+
 def serve(path):
     import ifcopenshell
     before, start = stamp(path), time.time()
@@ -47,12 +56,15 @@ def serve(path):
     base["LOAD_SECONDS"] = round(time.time() - start, 2)
     server, token = socket.create_server(("127.0.0.1", 0)), secrets.token_urlsafe(24)
     server.settimeout(IDLE)
-    SESSION.with_suffix(".tmp").write_text(json.dumps({
+    draft = SESSION.with_suffix(".tmp")
+    draft.unlink(missing_ok=True)
+    draft.touch(mode=0o600, exist_ok=False)  # whoever can read the token can run code as this user
+    draft.write_text(json.dumps({
         "path": path, "stamp": before, "port": server.getsockname()[1], "pid": os.getpid(),
         "token": token, "load_seconds": base["LOAD_SECONDS"]}), encoding="utf-8")
     for _ in range(100):  # Windows refuses to replace a file while someone reads it
         with contextlib.suppress(PermissionError):
-            os.replace(SESSION.with_suffix(".tmp"), SESSION)
+            os.replace(draft, SESSION)
             break
         time.sleep(0.05)
     while True:
@@ -65,15 +77,21 @@ def serve(path):
             if not hmac.compare_digest(str(req.get("token", "")), token):
                 reply = {"ok": False, "error": "unauthorized"}
             elif req.get("op") == "exec":
-                out = io.StringIO()
+                out, watch = io.StringIO(), Watch()
+                base["model"].transaction = watch
                 try:
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                         exec(compile(req["code"], req.get("name", "<script>"), "exec"), dict(base))
                     reply["output"] = out.getvalue()
                 except BaseException:
                     reply = {"ok": False, "output": out.getvalue(), "traceback": traceback.format_exc()}
+                # Memory must hold what the file holds. After a script that changed the model this
+                # server ends, saved or not, and the next command reads the file again.
+                if watch.changed or base["model"].transaction is not watch:
+                    reply["changed"] = True
+                    server.close()
             conn.sendall((json.dumps(reply, default=str) + "\n").encode())
-            if req.get("op") == "stop" and reply["ok"]:
+            if reply.get("changed") or req.get("op") == "stop" and reply["ok"]:
                 break
 
 def open_model(path):
@@ -112,6 +130,11 @@ def run(script):
     reply = request(s, {"op": "exec", "code": Path(script).read_text(encoding="utf-8-sig"),
                         "name": script}) if s else {"ok": False, "error": "no model is open"}
     sys.stdout.write(reply.get("output", ""))
+    if reply.pop("changed", False) and s["stamp"] == stamp(s["path"]):
+        reply["unsaved"] = (f"The script changed the model in memory and did not save it to {s['path']}. "
+                            "The next command reads that file again, without the change.")
+        if reply["ok"]:
+            print(json.dumps({"ok": True, "unsaved": reply["unsaved"]}), file=sys.stderr)
     if not reply.get("ok"):
         print(json.dumps({**reply, "output": None, "fix": "python .ifc-skills/ifcs.py open <model.ifc>"
                           if "traceback" not in reply else None}), file=sys.stderr)

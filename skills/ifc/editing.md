@@ -43,13 +43,15 @@ request. When unsure, treat it as a question.
   creating one. Adding a set that already exists creates a duplicate.
 - Put values the user did not state (derived or estimated) in a clearly named
   set such as `Pset_AgentAuthored`, with source, method and date.
-- Write values in the declared units (divide SI values by the unit scale).
+- Write values in the declared units: divide SI values by `si_factor` of the unit
+  (`SKILL.md`, *Quantities and units*).
 - Confirm names with a lookup before writing them to a thousand elements.
 
 **The API.** Its modules mirror IFC's domains, and you call
 `ifcopenshell.api.<module>.<action>(model, ...)`:
 
-- `pset`: `add_pset`, `edit_pset`, `add_qto`, `edit_qto`, `remove_pset`
+- `pset`: `add_pset`, `edit_pset`, `add_qto`, `edit_qto`, `unshare_pset`,
+  `remove_pset`
 - `attribute.edit_attributes`
 - `root`: `create_entity`, `remove_product`, `copy_class`
 - `spatial.assign_container`, `aggregate.assign_object`, `type.assign_type`
@@ -65,13 +67,17 @@ Check signatures before use; they change between releases.
 
 - A new element needs a placement and a container, or no viewer shows it:
   create, place, contain.
-- In IFC2X3 one property set can serve many elements, so editing it changes all
-  of them.
+- One property set can serve many elements, in IFC2X3 and in IFC4 files alike, and
+  editing it changes all of them. `pset.add_pset` does not help: it returns the
+  shared set. If the set serves elements you do not want to change, call
+  `pset.unshare_pset(model, products=[...], pset=...)` first, then edit the
+  element's own copy.
 - Removing a storey or an aggregate parent orphans its children. Confirm every
   deletion and name what it orphans.
 - Let the API create GlobalIds; never copy one, and never change an existing
   one.
 - Never edit IFC text with a text editor, `sed` or string replacement.
 
-If an apply run fails halfway, start again from the copy on disk. In fast mode,
-run `ifcs.py open` on the copy again first.
+If an apply run fails halfway, start again from the copy on disk. Fast mode does
+that by itself: after a script that changed the model, the next command reads the
+file again.

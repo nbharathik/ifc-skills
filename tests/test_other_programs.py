@@ -1,8 +1,10 @@
 """snapshot.py, ifcs.py, check_model.py, example_house.py, prove_ids.py and anonymise.py."""
 
 import json
+import os
 import pathlib
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -119,23 +121,67 @@ def test_snapshot_cuts_a_floor_plan():
 # ---- ifc/scripts/ifcs.py (fast mode) -------------------------------------------------------------
 
 
-def test_fast_mode(tmp_path):
+@pytest.fixture
+def fast_mode(tmp_path):
+    """Run a script in fast mode, in a folder of its own where model.ifc is open. Also gives the folder."""
     shutil.copy(house_file()[0], tmp_path / "model.ifc")
     scratch = tmp_path / ".ifc-skills"
     scratch.mkdir()
     shutil.copy(SKILLS / "ifc/scripts/ifcs.py", scratch)
-    (scratch / "count.py").write_text("print(len(model.by_type('IfcWall')))", encoding="utf-8")
-    run = lambda *a: command(".ifc-skills/ifcs.py", *a, folder=tmp_path)
+
+    def run(*arguments, code=None):
+        if code:
+            (scratch / "script.py").write_text(code, encoding="utf-8")
+            arguments = ("exec", ".ifc-skills/script.py")
+        return subprocess.run(
+            [sys.executable, ".ifc-skills/ifcs.py", *arguments],
+            cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
+        )
+
     try:
         assert json.loads(run("open", "model.ifc").stdout)["ok"]
-        assert run("exec", ".ifc-skills/count.py").stdout.strip() == "9"
-        model = ifcopenshell.open(str(tmp_path / "model.ifc"))
-        api.root.remove_product(model, product=named(model, "Wall G Inner"))
-        model.write(str(tmp_path / "model.ifc"))
-        again = run("exec", ".ifc-skills/count.py")
-        assert again.stdout.strip() == "8" and '"reloaded": true' in again.stderr
+        yield run, tmp_path
     finally:
-        assert json.loads(run("close").stdout)["stopped"]
+        closed = json.loads(run("close").stdout)
+    assert closed["stopped"]
+
+
+def open_session(folder):
+    return json.loads((folder / ".ifc-skills/session.json").read_text(encoding="utf-8"))
+
+
+def test_fast_mode_reads_the_file_once_and_again_when_it_changes(fast_mode):
+    run, folder = fast_mode
+    count, first = "print(len(model.by_type('IfcWall')))", open_session(folder)["pid"]
+    assert [run(code=count).stdout.strip() for _ in range(2)] == ["9", "9"] and open_session(folder)["pid"] == first
+    model = ifcopenshell.open(str(folder / "model.ifc"))
+    api.root.remove_product(model, product=named(model, "Wall G Inner"))
+    model.write(str(folder / "model.ifc"))
+    again = run(code=count)
+    assert again.stdout.strip() == "8" and '"reloaded": true' in again.stderr
+
+
+@pytest.mark.parametrize("ending, exit_code, message, edited", [
+    ("raise ValueError('half way')", 1, "half way", 0),
+    ("print('done')", 0, "did not save it", 0),
+    ("model.write(IFC_PATH)", 0, "", 9),
+], ids=["fails", "is not saved", "is saved"])
+def test_fast_mode_answers_from_the_file_after_an_edit_that(fast_mode, ending, exit_code, message, edited):
+    """Memory must not hold a change that the file does not have."""
+    run, _ = fast_mode
+    done = run(code=f"for wall in model.by_type('IfcWall'): wall.Description = 'edited'\n{ending}")
+    assert done.returncode == exit_code and message in done.stderr and bool(done.stderr) == bool(message)
+    answer = run(code="print(sum(wall.Description == 'edited' for wall in model.by_type('IfcWall')))")
+    assert answer.stdout.strip() == str(edited)
+
+
+def test_fast_mode_runs_code_only_for_its_own_user(fast_mode):
+    _, folder = fast_mode
+    if os.name != "nt":
+        assert (folder / ".ifc-skills/session.json").stat().st_mode & 0o777 == 0o600, "it holds the token"
+    with socket.create_connection(("127.0.0.1", open_session(folder)["port"]), timeout=10) as connection:
+        connection.sendall(json.dumps({"op": "exec", "code": "print(1)", "token": "a guess"}).encode() + b"\n")
+        assert json.loads(connection.makefile().readline()) == {"ok": False, "error": "unauthorized"}
 
 
 # ---- ifc-create ----------------------------------------------------------------------------------
@@ -480,7 +526,9 @@ def test_anonymise_notices_shapes_at_map_coordinates():
     label = "the shapes themselves sit at map coordinates"
     assert label not in run(save(model, "near.ifc"), str(TEMP / "near-clean.ifc"))["you_decide"]
     corner = [312_700_000.0, 5_997_300_000.0, 0.0]  # in mm, inside the shape: the placement stays at the origin
-    points = model.create_entity("IfcCartesianPointList3D", [corner, [corner[0] + 1000, corner[1], 0.0], [0.0, 0.0, 0.0]])
+    points = model.create_entity(
+        "IfcCartesianPointList3D", [corner, [corner[0] + 1000, corner[1], 0.0], [0.0, 0.0, 0.0]]
+    )
     mesh = model.create_entity("IfcTriangulatedFaceSet", Coordinates=points, CoordIndex=[(1, 2, 3)])
     body = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
     shape = model.create_entity("IfcShapeRepresentation", body, "Body", "Tessellation", [mesh])

@@ -37,7 +37,8 @@
 
 **Repository**
 
-- Tests for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0, run on every pull request.
+- Tests for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0, run on every pull request. Once a week
+  the programs also run on a few public models from real software.
 - Evaluation cases for `claude plugin eval`.
 - `CITATION.cff`.
 

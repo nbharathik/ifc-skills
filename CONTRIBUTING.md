@@ -58,9 +58,10 @@ The models come from `tests/models.py`, which builds a small house whose numbers
 are known. **When a `test_facts` test fails after an IfcOpenShell release, the library
 has changed:** correct the sentence in the guide first, then the test.
 
-GitHub runs all of this on every pull request, and every Monday against the newest
-release. Whether an agent gives better answers with the skills is a separate
-question; [`evals/`](evals/README.md) measures it.
+GitHub runs all of this on every pull request. Every Monday it also uses the newest
+release, and tries the programs on a few public models from real software. Whether an
+agent gives better answers with the skills is a separate question;
+[`evals/`](evals/README.md) measures it.
 
 ## Try it in dev mode
 

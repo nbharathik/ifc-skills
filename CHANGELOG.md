@@ -16,10 +16,11 @@
 - Guides for takeoffs, comparing versions, cleaning, spreadsheets, BCF issues,
   clashes, georeferencing, building services, and schedules and costs.
 - Programs: `compare.py` lists what changed between two versions. `takeoff.py`
-  measures areas and volumes from the shapes and flags stored numbers that disagree
-  with them. `clash.py` finds what goes through what. `snapshot.py` draws a model
-  without a viewer.
-- Every program refuses a model file that was cut off, and never writes over a model.
+  measures lengths, areas and volumes from the shapes and flags stored numbers that
+  disagree with them. `clash.py` finds what goes through what. `snapshot.py` draws a
+  model without a viewer.
+- Every program refuses a model that was cut off or has lines that cannot be read, and
+  never writes over the model it reads.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 
 **Corrected**
@@ -29,7 +30,7 @@
 - IfcDiff is no longer recommended for comparing versions. With its default
   settings it misses changed properties, materials and opening sizes.
 - IfcClash is no longer recommended for clashes. The function behind its intersection
-  mode missed 33 of 114 clashes between two public models; `clash.py` finds them all.
+  mode missed 31 of 112 clashes between two public models; `clash.py` finds them all.
 - For furniture and other things in a room, the skill named the room as the storey.
 - Editing one element's property set can change other elements that share it, not
   only in IFC2X3 files. The skill now prevents this with `unshare_pset`.

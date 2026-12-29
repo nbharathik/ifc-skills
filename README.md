@@ -67,9 +67,10 @@ An agent that does not know skills needs a line in its instruction file, such as
 
 `ifc` works alone. The other three use its programs, so keep `ifc` with them.
 
-**To update**, run `claude plugin update ifc-skills@ifc-skills` or `npx skills update`,
-or copy the folders again. Nothing updates by itself. Please update version 0.1.0: it
-could give wrong weights, areas and volumes.
+**To update**, run `claude plugin update ifc-skills@ifc-skills`, or
+`npx skills update --discover`, which also installs new skills, or copy the folders
+again. Nothing updates by itself. Please update version 0.1.0: it could give wrong
+weights, areas and volumes.
 
 ## Use it
 
@@ -93,7 +94,7 @@ model stays on your computer, but what the agent reads from it goes to the provi
 the agent, like everything else in the conversation.
 
 The programs in the skills also run without an agent. They print JSON and never change
-the file you give them:
+the model they read:
 
 ```bash
 python skills/ifc/scripts/compare.py old.ifc new.ifc
@@ -101,8 +102,8 @@ python skills/ifc/scripts/compare.py old.ifc new.ifc
 
 ## How it is tested
 
-Every IFC class, property, function and argument that a guide names is checked
-against IfcOpenShell. The code in the guides is run as printed, the programs are
+Every IFC class, attribute, property, function and argument that a guide names is
+checked against IfcOpenShell. The code in the guides is run as printed, the programs are
 run on models with known answers, and most traps that a guide warns about have a test.
 This happens for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0. The tests are on the
 [`dev` branch](https://github.com/nbharathik/ifc-skills/tree/dev/tests), so that you

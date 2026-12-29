@@ -103,7 +103,8 @@ def test_materials_and_storeys_that_look_empty():
     model, _ = build(bare=True)
     value = selector.get_element_value
     pump, storey = named(model, "Heat pump"), named(model, "Ground Floor", "IfcBuildingStorey")
-    both = model.create_entity("IfcMaterialList", [api.material.add_material(model, name=n) for n in ("Steel", "Glass")])
+    steel, glass = (api.material.add_material(model, name=name) for name in ("Steel", "Glass"))
+    both = model.create_entity("IfcMaterialList", [steel, glass])
     model.create_entity(
         "IfcRelAssociatesMaterial", ifcopenshell.guid.new(), RelatedObjects=[pump], RelatingMaterial=both
     )
@@ -112,6 +113,33 @@ def test_materials_and_storeys_that_look_empty():
     api.aggregate.assign_object(model, products=[room], relating_object=storey)
     assert value(room, "parent.Name") == "Ground Floor"
     assert value(room, "storey.Name") == (None if VERSION < (0, 8, 5) else "Ground Floor")
+
+
+def test_names_with_a_space_and_values_in_a_second_set():
+    model, _ = build(bare=True)
+    room = api.root.create_entity(model, ifc_class="IfcSpace", name="001")
+    room.LongName = "Kitchen"
+    for name, value in (("BIM Area", 17.9), ("Use", "Cooking")):  # two sets of the same name, as Revit writes them
+        prop = model.create_entity("IfcPropertySingleValue", name)
+        prop.NominalValue = model.create_entity("IfcReal" if name == "BIM Area" else "IfcLabel", value)
+        pset = model.create_entity("IfcPropertySet", ifcopenshell.guid.new(), Name="GSA Areas", HasProperties=[prop])
+        model.create_entity(
+            "IfcRelDefinesByProperties", ifcopenshell.guid.new(), RelatedObjects=[room], RelatingPropertyDefinition=pset
+        )
+
+    def row(*columns):
+        import ifccsv
+
+        path = str(TEMP / "rooms.csv")
+        quiet(ifccsv.IfcCsv().export, model, [room], list(columns), output=path, format="csv")
+        with open(path, encoding="utf-8", newline="") as f:
+            return list(csv.reader(f))[1][1:]
+
+    assert row("LongName", '"GSA Areas"."BIM Area"', '"GSA Areas".Use') == ["Kitchen", "17.9", "-"]
+    assert element_util.get_psets(room)["GSA Areas"]["Use"] == "Cooking"
+    with pytest.raises(Exception) as error:
+        row("GSA Areas.BIM Area")
+    assert type(error.value).__name__ == "UnexpectedCharacters"
 
 
 def test_csv_of_ifccsv():
@@ -131,7 +159,8 @@ def test_csv_of_ifccsv():
 
 def test_separator_of_a_returned_sheet():
     for first_line, expected in (
-        ("GlobalId;Name;Volume, net", ";"), ("GlobalId;Volume, net", ";"), ("GlobalId,Name", ","), ("GlobalId\tName", "\t")
+        ("GlobalId;Name;Volume, net", ";"), ("GlobalId;Volume, net", ";"),
+        ("GlobalId,Name", ","), ("GlobalId\tName", "\t"),
     ):
         assert max(";,\t", key=first_line.count) == expected
     assert 'max(";,\\t", key=first_line.count)' in (SKILLS / "ifc/exporting.md").read_text(encoding="utf-8")
@@ -313,9 +342,9 @@ def test_coordinate_system_in_feet():
     model, _ = build(unit="m", bare=True)
     foot = api.unit.add_conversion_based_unit(model, name="foot")
     api.georeference.add_georeferencing(model)
+    place = {"Eastings": 980000.0, "Northings": 190000.0, "OrthogonalHeight": 0.0, "Scale": 1 / 0.3048}
     api.georeference.edit_georeferencing(
-        model, projected_crs={"Name": "EPSG:2263", "MapUnit": foot},
-        coordinate_operation={"Eastings": 980000.0, "Northings": 190000.0, "OrthogonalHeight": 0.0, "Scale": 1 / 0.3048},
+        model, projected_crs={"Name": "EPSG:2263", "MapUnit": foot}, coordinate_operation=place
     )
     assert geolocation.auto_xyz2enh(model, 304.8, 0, 0) == pytest.approx((981000, 190000, 0)), "1,000 feet further east"
 

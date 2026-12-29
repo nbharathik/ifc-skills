@@ -20,13 +20,16 @@ ifccsv.IfcCsv().export(model, elements, list(columns), output="walls.xlsx", form
 
 Other column keys: `materials.Name` (`material.Name` is empty for a list of materials),
 `Qto_WallBaseQuantities.NetSideArea`, `predefined_type`, `building.Name`, `parent.Name`
-(for a room its storey; on 0.8.4 `storey.Name` is empty there), `x`, `y`, `z`,
-`easting`, `northing`, `elevation`.
+(for a room its storey; on 0.8.4 `storey.Name` is empty there), `LongName` (what a room is
+called, next to its number), `x`, `y`, `z`, `easting`, `northing`, `elevation`. Names with
+a space need double quotes, `'"GSA Space Areas"."GSA BIM Area"'`, or the export stops
+with `UnexpectedCharacters`.
 
 - Pass a copy of your column list; `export` inserts `GlobalId` into the list you
   give it.
 - A missing value is written as `-`, an empty text as an empty cell. Count the `-`
-  per column and tell the user.
+  per column and tell the user. Check them with `element_util.get_psets`: a value in a
+  second set of the same name also becomes `-`.
 - Numbers are in project units and have no unit in the sheet. Put the unit in the
   heading (`headers=`, one for each of your columns, without `GlobalId`), or convert
   first.

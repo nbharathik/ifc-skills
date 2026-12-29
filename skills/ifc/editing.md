@@ -63,29 +63,35 @@ Check signatures before use; they change between releases.
 
 - A new element needs a placement and a container, or no viewer shows it:
   create, place, contain.
+- `geometry.edit_object_placement` moves a wall, but not its doors and windows, and often
+  not even with `should_transform_children=True`. Move each of them, and each opening that
+  did not come along, by the same distance. `compare.py` warns if one was left behind.
 - One property set can serve many elements, in IFC2X3 and in IFC4 files alike, and
   editing it changes all of them. `pset.add_pset` does not help: it returns the
   shared set. If the set serves elements you do not want to change, call
   `pset.unshare_pset(model, products=[...], pset=...)` first, then edit the
   element's own copy.
-- `attribute.edit_attributes` and `type.assign_type` also change `PredefinedType` and
+- `attribute.edit_attributes` and `type.assign_type` can empty `PredefinedType` and
   `ObjectType`. To change only a name or a description, write `element.Name = "..."`.
 - `type.assign_type` leaves everything else as it was: the element's own values, often a
-  U-value and layers of the old type, the thickness of a wall, and for a door or window
-  the opening and `OverallWidth`, although its shape is now that of the new type. List
-  these and ask.
+  U-value and layers of the old type and its name in `ObjectType`, the thickness of a wall,
+  and for a door or window the opening and `OverallWidth`, although its shape is now that
+  of the new type. List these and ask.
+- In IFC2X3, `classification.add_classification` makes the file invalid. Fill in `Source`
+  and `Edition`, and remove the `IfcRelAssociatesClassification` that points to the
+  `IfcClassification` itself.
 - The API signs every change with the first person and the first program that it finds in
   the file, often those of the original author. Ask whose name to use, and first replace
   the functions `owner.settings.get_user` and `owner.settings.get_application`.
-- Removing a storey or an aggregate parent orphans its children. Confirm every
-  deletion and name what it orphans.
+- Removing a storey or an aggregate parent orphans its children, and removing a wall its
+  doors and windows. Confirm every deletion and name what it orphans.
+- Removing a door or window leaves the hole. Remove its opening too, with
+  `feature.remove_feature`, and look at the wall: in many Revit files the hole is also part
+  of the wall's own shape.
 - Let the API create GlobalIds; never copy one, and never change an existing
   one.
-- Never edit IFC text with a text editor, `sed` or string replacement.
 - Using an entity that is already deleted ends Python on 0.8 without any message,
   and gives stale values on 0.9. Removing something can take its parts with it, so
   collect GlobalIds first and look each one up again before using it.
-- `model.write("x.ifczip")` can delete a file called `x.ifc` in the same folder. Zip
-  a finished file as shown in `cleaning.md`.
 
 If an apply run fails halfway, start again from the copy on disk.

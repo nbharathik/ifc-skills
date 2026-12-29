@@ -368,7 +368,10 @@ def test_lookups():
         assert doc.get_entity_doc(schema, "IfcWall")["spec_url"].startswith("http")
         assert doc.get_property_set_doc(schema, "Pset_WallCommon")
         assert doc.get_property_doc(schema, "Pset_WallCommon", "FireRating")
-        assert "Pset_WallCommon" in ifcopenshell.util.pset.get_template(schema).get_applicable_names("IfcWall")
+        template = ifcopenshell.util.pset.get_template(schema)
+        assert "Pset_WallCommon" in template.get_applicable_names("IfcWall")
+        sets = {s.Name: s for file in template.templates for s in file.by_type("IfcPropertySetTemplate")}
+        assert "ThermalTransmittance" in {p.Name for p in sets["Pset_WallCommon"].HasPropertyTemplates}
         with pytest.raises(Exception):
             doc.get_entity_doc(schema, "IfcWallThing")
         assert doc.get_property_set_doc(schema, "Pset_WallThing") is None
@@ -497,8 +500,9 @@ def test_another_type_does_not_change_the_values_of_the_element():
         pset = api.pset.add_pset(model, product=element, name="Pset_WallCommon")
         api.pset.edit_pset(model, pset=pset, properties={"ThermalTransmittance": value})
     before = volumes(model, [wall])[wall.GlobalId][0]
+    wall.ObjectType, other.PredefinedType = "EXT-300", "NOTDEFINED"
     api.type.assign_type(model, related_objects=[wall], relating_type=other)
-    assert element_util.get_type(wall) == other
+    assert element_util.get_type(wall) == other and wall.ObjectType == "EXT-300"
     assert element_util.get_pset(wall, "Pset_WallCommon", "ThermalTransmittance") == 5.0
     assert volumes(model, [wall])[wall.GlobalId][0] == pytest.approx(before), "as thick as before"
 
@@ -516,6 +520,67 @@ def test_another_type_changes_the_shape_of_a_window_but_not_its_size():
         _, low, high = volumes(b.m, [window])[window.GlobalId]
         assert high[0] - low[0] == pytest.approx(width) and window.OverallWidth == 800.0
     b.done()
+
+
+@pytest.mark.parametrize("along", [False, True])
+def test_moving_a_wall_leaves_its_doors_and_windows(along):
+    path, _ = house_file()
+    model = ifcopenshell.open(path)
+    wall = named(model, "Wall 1 South")
+    openings = [r.RelatedOpeningElement for r in wall.HasOpenings]
+    fillings = [r.RelatedBuildingElement for o in openings for r in o.HasFillings]
+    where = lambda items: [placement_util.get_local_placement(i.ObjectPlacement)[:3, 3].tolist() for i in items]
+
+    def move(item, **options):
+        matrix = np.array(placement_util.get_local_placement(item.ObjectPlacement))
+        matrix[1, 3] -= 1000
+        api.geometry.edit_object_placement(model, product=item, matrix=matrix, is_si=False, **options)
+
+    before = where(openings), where(fillings)
+    move(wall, should_transform_children=along)
+    assert where(openings) != before[0] and where(fillings) == before[1]
+    assert "not where they were in their opening" in change(path, model)["warnings"][0]
+    for item in fillings:
+        move(item)
+    report = change(path, model)
+    assert not report["warnings"] and report["changed"] == 1 + len(fillings) == 3
+
+
+def test_deleting_a_door_leaves_its_hole_and_deleting_a_wall_its_doors():
+    model, _ = build()
+    wall = named(model, "Wall 1 South")
+    volume = lambda: volumes(model, [wall])[wall.GlobalId][0]
+    first, second = (r.RelatedOpeningElement for r in wall.HasOpenings)
+    before = volume()
+    api.root.remove_product(model, product=first.HasFillings[0].RelatedBuildingElement)
+    assert volume() == pytest.approx(before)
+    api.feature.remove_feature(model, feature=first)
+    assert volume() > before + 0.1
+    other = second.HasFillings[0].RelatedBuildingElement
+    api.root.remove_product(model, product=wall)
+    assert other.is_a() in ("IfcDoor", "IfcWindow") and not other.FillsVoids
+
+
+@pytest.mark.parametrize("schema, found", [("IFC2X3", 4), ("IFC4", 0), ("IFC4X3", 0)])
+def test_a_new_classification_makes_an_ifc2x3_file_invalid(schema, found):
+    def issues():
+        log = ifcopenshell.validate.json_logger()
+        ifcopenshell.validate.validate(model, log)
+        return len(log.statements)
+
+    model, _ = build(schema)
+    door = model.by_type("IfcDoor")[0]
+    system = api.classification.add_classification(model, classification="DIN 276")
+    api.classification.add_reference(model, products=[door], identification="334", name="Doors", classification=system)
+    assert issues() == found
+    if found:
+        system.Source, system.Edition = "DIN", "2018"
+        for relation in model.by_type("IfcRelAssociatesClassification"):
+            if relation.RelatingClassification == system:
+                model.remove(relation)
+        assert issues() == 0
+    (reference,) = ifcopenshell.util.classification.get_references(door)
+    assert ifcopenshell.util.classification.get_classification(reference) == system
 
 
 # ---- ifc/comparing.md ----------------------------------------------------------------------------
@@ -668,6 +733,17 @@ def test_extract_elements_on_08_changes_shapes_and_moves_the_model():
         assert position(result) == pytest.approx(position(model)) and result.by_type("IfcMapConversion")
 
 
+def test_extract_elements_takes_doors_out_of_their_openings():
+    model, _ = build()
+    kind = api.root.create_entity(model, ifc_class="IfcDoorType", name="Door", predefined_type="DOOR")
+    api.type.assign_type(model, related_objects=model.by_type("IfcDoor"), relating_type=kind)
+    for door in model.by_type("IfcDoor"):
+        door.PredefinedType, door.ObjectType = "DOOR", "Single"
+    doors = lambda m: {(bool(d.FillsVoids), d.PredefinedType, d.ObjectType) for d in m.by_type("IfcDoor")}
+    assert doors(model) == {(True, "DOOR", "Single")}
+    assert doors(recipe(model, "ExtractElements", "IfcWall, IfcDoor")) == {(False, None, None)}
+
+
 def test_extract_by_deleting_keeps_everything_else():
     path, _ = house_file()
     model = ifcopenshell.open(path)
@@ -719,6 +795,13 @@ def test_merge_projects(first, second):
     assert all(count % 2 == 0 for count in sizes.values()), "every wall twice, at its real size"
 
 
+@pytest.mark.skipif(VERSION < (0, 8, 5), reason="can end Python on 0.8.4, as the guide says")
+def test_merge_projects_keeps_what_is_in_both_files_twice():
+    path, facts = house_file(bare=True)
+    model = recipe(ifcopenshell.open(path), "MergeProjects", [path])
+    assert [w.GlobalId for w in model.by_type("IfcWall")].count(facts["guids"]["south"]) == 2
+
+
 def test_merge_projects_refuses_another_schema():
     with pytest.raises(Exception):
         recipe(build("IFC4", bare=True)[0], "MergeProjects", [house_file("IFC2X3", bare=True)[0]])
@@ -755,6 +838,8 @@ def test_convert_length_unit():
     assert unit_util.calculate_unit_scale(result) == 1
     (context,) = result.by_type("IfcGeometricRepresentationContext", include_subtypes=False)
     assert context.Precision == pytest.approx(1e-5 if OLD else 1e-8), "in millimetres before, in metres now"
+    with pytest.raises((TypeError, RuntimeError)):
+        result.by_type("IfcGeometricRepresentationSubContext")[0].Precision = 1e-8
     assert corner(result) == pytest.approx(facts["map_corner"], abs=1e-3)
     report = change(house_file()[0], result)
     assert not {"shape", "position", "quantity", "property"} & set(report["changes_by_kind"])
@@ -785,6 +870,24 @@ def test_offset_moves_the_building_on_the_map(unit):
     ifcopenshell.api.georeference.edit_georeferencing(
         result, coordinate_operation=dict(zip(("Eastings", "Northings", "OrthogonalHeight"), new))
     )
+    assert np.abs(where(result) - before).max() < 1e-6
+
+
+@pytest.mark.parametrize("unit", ["mm", "m"])
+def test_coordinates_inside_the_shapes(unit):
+    model, _ = build(unit=unit)
+    k = 1000 if unit == "mm" else 1
+    place = np.array([312_700.0 * k, 5_997_300.0 * k, 0.0])
+    solids = lambda m: [s for s in m.by_type("IfcExtrudedAreaSolid") if s.Position]
+    where = lambda m: np.array([s.Position.Location.Coordinates for s in solids(m)])
+    before = where(model)
+    for solid, at in zip(solids(model), before):
+        point = model.create_entity("IfcCartesianPoint", (at + place).tolist())
+        axes = solid.Position.Axis, solid.Position.RefDirection
+        solid.Position = model.create_entity("IfcAxis2Placement3D", point, *axes)
+    recipe(model, "OffsetObjectPlacements", *-place)
+    assert np.abs(where(model) - before - place).max() < 1e-6, "it moves the placements, not what is in the shapes"
+    result = recipe(model, "ResetAbsoluteCoordinates", "Geometry", False, 10_000 * k, *-place)
     assert np.abs(where(result) - before).max() < 1e-6
 
 

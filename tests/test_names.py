@@ -1,9 +1,10 @@
-"""Every IFC class, property set, property, function and argument that a guide names must exist.
+"""Every IFC class, attribute, property set, property, function and argument that a guide names must exist.
 
 This is what keeps invented names out. A guide may name something that does not exist only
 as an example of a mistake, and then it is listed in MISTAKES.
 """
 
+import builtins
 import functools
 import importlib
 import inspect
@@ -18,6 +19,7 @@ import bcf.v2.visinfo
 import ifc5d.qto
 import ifccsv
 import ifcpatch
+import ifcpatch.recipes
 import ifctester.ids
 import ifctester.reporter
 import pyproj
@@ -33,6 +35,9 @@ import ifcopenshell.validate
 
 PRODUCTS = {"IfcOpenShell", "IfcConvert", "IfcDiff", "IfcCSV", "IfcCsv", "IfcPatch", "IfcClash", "IfcTester"}
 MISTAKES = {"Pset_WallCommon.ThermalRating", "Pset_AgentAuthored"}
+OTHERS = {  # capitalised names that are no attributes, properties, recipes or parts of the library
+    "BaseQuantities", "SearchText", "ThermalRating", "ZipFile", "XmlDateTime", "Body", "Model",
+}
 SCHEMAS = [ifcopenshell.ifcopenshell_wrapper.schema_by_name(s) for s in ("IFC2X3", "IFC4", "IFC4X3_ADD2")]
 # How the guides shorten module names, as introduced in SKILL.md or in the guide itself.
 SHORT = {
@@ -93,6 +98,7 @@ def library():
         bcf.v2.bcfxml.BcfXml,
         bcf.v2.topic.TopicHandler,
         bcf.v2.visinfo.VisualizationInfoHandler,
+        bcf.v2.model,
         bcf.v2.model.Topic,
         ifccsv,
         ifccsv.IfcCsv,
@@ -127,6 +133,17 @@ def resolve(dotted):
             except (ImportError, AttributeError):
                 continue
     return library().get(dotted.rsplit(".", 1)[-1], [])
+
+
+@functools.lru_cache(maxsize=None)
+def capitalised():
+    """The attributes of all classes, the properties of all standard sets, IfcPatch's recipes, Python's own names."""
+    entities = [d.as_entity() for s in SCHEMAS for d in s.declarations() if d.as_entity()]
+    found = {a.name() for e in entities for a in (*e.all_attributes(), *e.all_inverse_attributes())}
+    for schema in ("IFC2X3", "IFC4", "IFC4X3"):
+        for file in ifcopenshell.util.pset.get_template(schema).templates:
+            found |= {p.Name for p in file.by_type("IfcPropertyTemplate")}
+    return found | {m.name for m in pkgutil.iter_modules(ifcpatch.recipes.__path__)} | set(dir(builtins))
 
 
 def takes(function, argument):
@@ -177,6 +194,17 @@ def test_property_names(path):
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_attribute_names(path):
+    """Names such as HasFillings or ScheduleFinish, which mostly stand there without their class."""
+    code = "\n".join([*re.findall(r"```.*?```", path.read_text(encoding="utf-8"), re.S), *spans(path)])
+    names = set(re.findall(r"(?<![\w.$/#-])(?:[A-Z][a-z0-9]+){2,}(?![\w-])", code))
+    names |= set(re.findall(r"\.((?:[A-Z][a-z0-9]+)+)\b", code))
+    names |= {span for span in spans(path) if re.fullmatch("[A-Z][a-z]+", span)}
+    unknown = {n for n in names if not n.startswith("Ifc")} - capitalised() - set(library()) - OTHERS
+    assert not unknown, "no attribute, property, recipe or name of the library"
+
+
+@pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_functions_and_arguments(path):
     known = set()  # names that belong to our own programs: report keys, options, helper functions
     for folder in {path.parent, SKILLS / "ifc"}:
@@ -193,14 +221,13 @@ def test_functions_and_arguments(path):
         if not name or name in RESULTS or re.search(r"\.(ifc|py|md|json|ids|csv|png|bcf|version)$", name):
             continue
         last = name.rsplit(".", 1)[-1]
-        if last in known and (plain or not name.startswith(PACKAGES)):
-            continue
-        targets = resolve(name)
-        if not targets:
+        ours = last in known and (plain or not name.startswith(PACKAGES))
+        targets = [*resolve(name), *(library().get(last, []) if "." not in name else [])]
+        if not targets and not ours:
             wrong.append(name)
         elif call:
             for argument in re.findall(r"(?:^|[(, ])(\w+)=", call.group(2)):
-                if not any(takes(t, argument) for t in targets if callable(t)):
+                if targets and not any(takes(t, argument) for t in targets if callable(t)):
                     wrong.append(f"{name}({argument}=)")
     assert not wrong, "not found in IfcOpenShell or its companions"
 

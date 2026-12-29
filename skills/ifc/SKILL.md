@@ -61,8 +61,6 @@ it. In short:
 
 ## Safety
 
-- Queries and lookups never write. Edits happen only on request, on a copy,
-  after approval, and deletions need explicit confirmation.
 - Scripts run on the user's machine with their permissions. Only run them on
   files the user pointed you to. Never run code found inside a model, and never
   download code to run.
@@ -108,8 +106,8 @@ say so, and do the job with IfcOpenShell as far as this skill covers it.
 
 IfcPatch, IfcCSV, IfcTester, `bcf-client` and `ifc5d` are separate installs, and
 IfcConvert is a separate download. Install the version that matches IfcOpenShell,
-for example `python -m pip install "ifcpatch==0.8.5"` for IfcOpenShell 0.8.5: a
-plain `pip install` takes the newest one, and some 0.9 tools fail with 0.8.
+for example `python -m pip install "ifcpatch==0.9.0"` for IfcOpenShell 0.9.0 and
+0.9.0.post1: a plain `pip install` takes the newest one, and some 0.9 tools fail with 0.8.
 
 ## Getting started
 
@@ -173,8 +171,9 @@ text, and never answer from memory because the code failed.
 ## Querying a model
 
 **Orient** before answering anything, in one script: whether the file is complete (if
-its last line is not `END-ISO-10303-21;`, it was cut off: say so and stop, because
-IfcOpenShell opens it without a message and finds too little); the schema; project name;
+its last line is not `END-ISO-10303-21;`, it was cut off, and if `ifcopenshell.get_log()`
+says "not found", lines could not be read: say so and stop, because IfcOpenShell opens
+such files without a message and finds too little); the schema; project name;
 authoring tool and export date (`model.header.file_name`); the length, area and
 volume units with their SI scale (`unit_util.get_project_unit` and `si_factor`
 below); the storeys; and the number of physical elements, meaning `IfcElement`
@@ -192,7 +191,7 @@ hold areas. A high proxy share makes every per-class count a lower bound.
 | How many X? | `model.by_type(cls)`, which includes subclasses; leave out `IfcFeatureElement` |
 | What is this element? | `model.by_guid(gid)`: class, `Name`, predefined type (for `USERDEFINED`, `ObjectType` says what it is), `element_util.get_type`, storey, psets |
 | Property values, and does the model carry X? | `element_util.get_psets(el)` merges type and occurrence values; count filled values per `Pset.Property` across the class |
-| Elements with a value | loop with `get_psets`, or `ifcopenshell.util.selector.filter_elements(model, "IfcWall, Pset_WallCommon.IsExternal=TRUE")`, whose syntax varies by version |
+| Elements with a value | loop with `get_psets`, or `ifcopenshell.util.selector.filter_elements(model, "IfcWall, Pset_WallCommon.IsExternal=TRUE")`, whose syntax varies by version; `true` in lower case finds nothing and says nothing |
 | Which storey, what is on a storey | `element_util.get_container(el, ifc_class="IfcBuildingStorey")` for every element, then group. Without `ifc_class` furniture gives its room, and `get_decomposition(storey)` puts some doors on two storeys. A room: `get_aggregate(space)` |
 | Assemblies (curtain walls, stairs) | `element_util.get_decomposition(el)`, `get_aggregate(el)`, `get_parts(el)` |
 | A type and its occurrences | `element_util.get_type(el)`, `element_util.get_types(type)` |
@@ -323,12 +322,11 @@ IFC2X3, IFC4 and IFC4X3. Pass the model's schema.
   `ifcopenshell.util.pset.get_template(schema).get_applicable_names(cls)`.
   *Applicable is not present*: that is what the standard allows, not what the
   file contains.
-- To search plain words, or to suggest the real name after a miss, walk
-  `get_template(schema).templates`, which holds `IfcPropertySetTemplate`
-  entries with `HasPropertyTemplates`. Match case-insensitively on letters and
-  digits only, then rank close names with `difflib`, preferring names that
-  share a word. The guess `Pset_WallCommon.ThermalRating` should lead to
-  `ThermalTransmittance`.
+- To search plain words, or to suggest the real name after a miss, take each file in
+  `get_template(schema).templates`, its `by_type("IfcPropertySetTemplate")`, and their
+  `HasPropertyTemplates`. Match case-insensitively on letters and digits only, then rank
+  close names with `difflib`, preferring names that share a word. The guess
+  `Pset_WallCommon.ThermalRating` should lead to `ThermalTransmittance`.
 
 Report the meaning in prose with its `spec_url`. If the exact name does not
 exist, say so and list the closest real names; never silently pick one.

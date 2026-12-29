@@ -14,9 +14,9 @@ it applies to no element and reports a pass.
 This skill is part of ifc-skills and works together with the `ifc` skill in the
 folder next to it.
 
-**Setup.** Python 3.10+, IfcOpenShell and the IfcTester of the same version, for
-example `python -m pip install "ifcopenshell==0.8.5" "ifctester==0.8.5"`. If they are
-missing, ask the user to install them and stop.
+**Setup.** Python 3.10+, IfcOpenShell and the IfcTester of the same version (without
+`.post1`), for example `python -m pip install "ifcopenshell==0.8.5" "ifctester==0.8.5"`. If
+they are missing, ask the user to install them and stop.
 
 ## 1. From words to a table
 
@@ -87,6 +87,7 @@ Restrictions: `{"enumeration": [...]}`, `{"pattern": "F[0-9]+"}`, and
 | `set_usage("required")` | fails when nothing applies. Use it when the element must exist, and to catch typos in the filter |
 | `set_usage("optional")` | passes when nothing applies |
 | `set_usage("prohibited")` | fails when anything applies; leave the requirements empty |
+| A property in the filter, such as `IsExternal` | elements without it are skipped, and nothing says so. Add a rule that every wall or door has it |
 | Class names | upper case, exact, no subclasses. IFC2X3 files often use `IFCWALLSTANDARDCASE`; list both with an enumeration |
 | Services in IFC2X3 | `IFCDUCTSEGMENT` finds an `IfcFlowSegment` whose type is an `IfcDuctSegmentType`. Without such a type it finds nothing. Before 0.9 it also finds none inside an enumeration or pattern: write one specification per class |
 | Numbers | always SI: metres, square metres, W/(m²K). A 900 mm door is `0.9` |

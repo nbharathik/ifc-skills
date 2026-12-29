@@ -14,6 +14,7 @@ Options for clean:
   --property "Bearbeiter"        blank the value of every property with this name; repeat as needed
   --keep location,project        leave out groups: people, organisations, addresses, location, project, texts
   --new-ids                      give everything a new GlobalId; the old and new ids go to a file next to the output
+  --replace                      write over an earlier clean copy
   --out report.json              write the whole report to a file; the printed one shows 40 values per list
 
 Shapes, materials, types, quantities and all other properties are left alone.
@@ -40,9 +41,9 @@ GROUPS = ("people", "organisations", "addresses", "location", "project", "texts"
 PLACE = {"IfcSite": ("RefLatitude", "RefLongitude", "RefElevation", "LandTitleNumber"),
          "IfcBuilding": ("ElevationOfRefHeight", "ElevationOfTerrain")}
 TEXTS = (  # removed from any text; with a group, only the group is
-    ("e-mail", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")),  # not the spacing of bars, 12@12.5
-    ("file path", re.compile(r"(?:(?<!\w)[A-Za-z]:[\\/](?!/)|\\\\[\w.$-]+\\|(?<!\w)/(?:Users|home|Volumes|mnt|media)/)"
-                             r"[^'\"<>|]*")),
+    ("e-mail", re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")),  # not 12@12.5, as of bars
+    ("file path", re.compile(r"(?:\b(?:file|smb):/{2,}[\w.$-]+/|(?<!\w)[A-Za-z]:[\\/](?!/)|\\\\[\w.$-]+\\|"
+                             r"(?<!\w)/(?:Users|home|Volumes|mnt|media)/)[^'\"<>|]*")),
     ("phone", re.compile(r"\+(?!\d{1,3}\.\d{1,3}(?![\d.]| ?\d{4}))\d[\d ()/.-]{7,}\d")),  # not a level, +3.50 (115.20)
     ("phone", re.compile(r"\b(?:tel|fon|phone|telefon|telefax|fax|handy|mobile?(?=[ .:]*\(?0))\b[ .:]*"
                          r"(\(?\d[\d ()/.-]{4,}\d)", re.I)),
@@ -53,7 +54,7 @@ DATE = re.compile(r"\d{1,4}[-/ ]\d{1,2}[-/ ]\d{1,4}")
 GUID = re.compile(r"(?<![\w$])[0-3][\w$]{21}(?![\w$])|"  # an element id as IFC writes it, or as a UUID
                   r"(?<!\w)[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?!\w)", re.I | re.A)
 SHAPE_NAMES = ("ContextIdentifier", "ContextType", "RepresentationIdentifier", "RepresentationType")  # fixed words
-URL = re.compile(r"https?://[^\s'\"<>]+|\bwww\.[\w-]+\.[^\s'\"<>]+")
+URL = re.compile(r"(?:https?|s?ftp)://[^\s'\"<>]+|\bwww\.[\w-]+\.[^\s'\"<>]+")
 VALUES = ("NominalValue", "EnumerationValues", "ListValues", "DefiningValues", "DefinedValues",
           "UpperBoundValue", "LowerBoundValue", "SetPointValue")
 PERSONAL = re.compile(  # property names that tend to hold people, companies, places or the project
@@ -226,7 +227,7 @@ def hits(pattern, text):
 
 def local_phones(text):
     return [n for n in (m[0] for m in LOCAL_PHONE.finditer(text))
-            if 7 <= sum(c.isdigit() for c in n) <= 14 and not DATE.fullmatch(n)]
+            if 7 <= sum(c.isdigit() for c in n) <= 15 and not DATE.fullmatch(n)]
 
 
 def long_number(value):
@@ -253,8 +254,7 @@ def hunt(values, software):
         elif long_number(value) if number else re.search(r"[^\W\d_]{2}", value):
             look.add(value)
         parts = re.findall(r"[^\W\d_]{3,}", TEXTS[0][1].sub("", URL.sub("", value)))
-        look |= {w for w in parts if len(parts) > 1 and (w[0].isupper() or value.islower())
-                 and w.casefold() not in ORDINARY}
+        look |= {w for w in parts if (w[0].isupper() or value.islower()) and w.casefold() not in ORDINARY}
     return replace, sorted(look - replace)
 
 
@@ -295,6 +295,8 @@ def collect(model):
         found["location"].append((c.is_a(), str([v for v in c if isinstance(v, (int, float))])))
     for c in by_type(model, "IfcCoordinateReferenceSystem"):
         found["location"].append((c.is_a(), c.Name))
+    for c in by_type(model, "IfcWellKnownText"):  # IFC4X3: the same as a text
+        note("location", c, "WellKnownText")
     for s in by_type(model, "IfcPropertySet"):
         if (s.Name or "").lower() in ("epset_mapconversion", "epset_projectedcrs"):
             found["location"].append(("IfcPropertySet", s.Name))
@@ -333,7 +335,8 @@ def to_decide(model, look=()):
                 ask["other values on the project, site and building"][f"{name} = {value}"] += 1
             elif isinstance(value, str) and (re.search(r"[^\W\d_]{2}", value) or long_number(value)):
                 others.add(name or "(no name)")
-        elif slot.attribute.endswith((".Description", ".Specification", ".Literal")) and value.strip():
+        elif value.strip() and slot.attribute.endswith(
+                (".Description", ".Specification", ".UserDefinedRole", ".Literal")):
             if slot.attribute.endswith(".Literal"):
                 ask["texts drawn in the model"][value] += 1
             elif not slot.attribute.startswith(("IfcRel", "IfcQuantity", "IfcPhysical", "IfcDistributionPort")):
@@ -435,7 +438,13 @@ def wash(model, terms=(), properties=(), keep=()):
             for e in by_type(model, cls):
                 for name in names:
                     setattr(e, name, None)
+        for text in by_type(model, "IfcWellKnownText"):
+            model.remove(text)
         ifcopenshell.api.georeference.remove_georeferencing(model)
+        # A model that was moved to the origin can still hold its old place, in a placement that nothing uses any more.
+        for unused in [e for cls in ("IfcObjectPlacement", "IfcPlacement", "IfcPoint", "IfcCartesianPointList")
+                       for e in by_type(model, cls) if not model.get_total_inverses(e)]:
+            element_util.remove_deep2(model, unused)
         for cls in ("IfcProject", "IfcSite", "IfcBuilding"):  # where IFC2X3 files keep it
             for e in by_type(model, cls):
                 for name, values in element_util.get_psets(e, should_inherit=False).items():
@@ -477,6 +486,8 @@ def wash(model, terms=(), properties=(), keep=()):
         """The text without everything that has to go, and what was replaced in it."""
         for _, pattern in TEXTS if "texts" not in keep else ():
             text = pattern.sub(lambda m, g=1 if pattern.groups else 0: m[0].replace(m[g], "removed"), text)
+        composed = unicodedata.normalize("NFC", text)  # macOS writes an umlaut as two characters
+        text = composed if swaps and names.search(composed) else text
         replaced = [m[0] for m in names.finditer(text)] if swaps else []
         return names.sub(lambda m: news.get(fold(m[0]), "removed"), text) if replaced else text, replaced
 
@@ -521,9 +532,11 @@ def scan(path):
             "not_listed": NOT_LISTED}
 
 
-def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
+def clean(path, output, terms=(), properties=(), keep=(), new_ids=False, replace=True):
     if not output.lower().endswith(".ifc") or os.path.exists(output) and os.path.samefile(path, output):
         raise SystemExit("Write the clean model to a new .ifc file; the original must stay as it is.")
+    if os.path.exists(output) and not replace:
+        raise SystemExit(f"{output} exists. Choose another name, or add --replace if it is an earlier clean copy.")
     unknown = set(keep) - set(GROUPS)
     if unknown:
         raise SystemExit(f"Unknown group {sorted(unknown)}. Groups: {', '.join(GROUPS)}")
@@ -565,14 +578,17 @@ def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
     everything, folded = fold("\n".join([raw, *strings])), {text: fold(text) for text in strings}
     still, inside = {t: sorted(where)[:5] for t, where in strings.items() if ids and exchanged(t, ids) != t}, {}
     for value in sorted(v for v in {*gone, *look} if fold(v) in everything):
-        whole, spots = words(spelled(value)), collections.defaultdict(set)
+        whole, spots, longer = words(spelled(value)), set(), set()
         for text, where in strings.items():
             if fold(value) in folded[text]:
-                spots[bool(whole.search(text))] |= where
-        if value in gone and (spots[True] or not spots[False] and whole.search(raw)):
-            still[value] = sorted(spots[True])[:5] or ["somewhere in the raw text"]
-        elif spots[False] and re.search(r"[^\W\d_]", value) and len(value) >= 5:
-            inside[value] = sorted(spots[False])[:5]
+                if whole.search(text):
+                    spots |= where
+                else:
+                    longer.update(re.findall(rf"[^\W_]*{spelled(value)}[^\W_]*", unicodedata.normalize("NFC", text)))
+        if value in gone and (spots or not longer and whole.search(raw)):
+            still[value] = sorted(spots)[:5] or ["somewhere in the raw text"]
+        elif longer and re.search(r"[^\W\d_]", value) and len(value) >= 5:
+            inside[value] = sorted(longer)
     decide, others = to_decide(check, look)
     result = f"{'NOT CLEAN: ' if still else ''}{len(still)} of {len(gone)} removed values are still in the new file."
     unused = [option for option, times in asked.items() if not times]
@@ -648,6 +664,7 @@ if __name__ == "__main__":
     wipe.add_argument("--property", action="append", default=[])
     wipe.add_argument("--keep", default="")
     wipe.add_argument("--new-ids", action="store_true")
+    wipe.add_argument("--replace", action="store_true")
     for each in (look, wipe):
         each.add_argument("--out", type=results)
     args = parser.parse_args()
@@ -655,7 +672,7 @@ if __name__ == "__main__":
         report = scan(args.model)
     else:
         groups = tuple(g.strip() for g in args.keep.split(",") if g.strip())
-        report = clean(args.model, args.output, args.term, args.property, groups, args.new_ids)
+        report = clean(args.model, args.output, args.term, args.property, groups, args.new_ids, args.replace)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, ensure_ascii=False)

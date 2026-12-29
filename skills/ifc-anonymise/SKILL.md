@@ -41,9 +41,9 @@ which the program sets up so that git ignores it, and delete it when the job is 
 addresses, location, project names, properties of the project, the site and the
 building that are called Client, Verfasser, Projektnummer and the like, and e-mail
 addresses, phone numbers and file paths in any text. A removed name also goes wherever
-else it appears, but the words of a description or of the file name are not looked for:
-pass those as `--term`. The software and the companies that only made it stay
-(`software_stays`).
+else it appears. A name that stands only in the description of the project or in the
+file name is not known to the program: pass it as `--term`. The software and the
+companies that only made it stay (`software_stays`).
 
 `you_decide` needs a person:
 
@@ -83,17 +83,19 @@ a `--term`. `not_listed` in the report says what the program does not show you.
   `still_present` is empty: every name that was removed is gone. It says nothing about
   names that nobody looked for.
 - If `still_present` is not empty, it says where each value was found; add a `--term`
-  or a `--property` and clean again from the original.
+  or a `--property` and clean again from the original, with `--replace` to write over
+  the earlier copy.
 - `also_replaced_elsewhere` shows names that were replaced in other texts. If one of
   them is an ordinary word, as in the colour "Weiß" after a person called Weiß, clean
   again with `--term "Weiß=Weiß"`: the same word on both sides leaves it alone.
-- `inside_longer_words` lists names of five letters or more that survive inside other
-  words, such as a street name made from a removed surname. Look at each one.
+- `inside_longer_words` shows the words in which a removed name survives, such as a
+  street named after a person. Pass each word that has to go as a `--term`.
 - `you_decide` is computed again from the new file. Go through it once more.
 - `before` and `after` must match.
 
 Then run `compare.py` from the `ifc` skill on both files. Only names, location and
-the texts you replaced may differ.
+the texts you replaced may differ. With `--new-ids`, compare a copy that was cleaned
+without it: what has a new name and a new id counts as deleted and added.
 
 ## 5. Before it is sent
 
@@ -104,13 +106,12 @@ the texts you replaced may differ.
   only way back to the old ids: ask the user whether to keep it, and where.
 - Linked files (textures, documents, other models) are not cleaned.
 - If the shapes sit at map coordinates, deleting the georeferencing does not hide
-  the place. Move the model to the origin on the copy first (`cleaning.md` in the
-  `ifc` skill).
+  the place. Move the model to the origin first (`cleaning.md` in the `ifc` skill) and
+  clean the result.
 
 ## Things that do not work
 
-- **Searching the file with a text editor.** IFC writes "Müller" as
+- **Searching or replacing in a text editor.** IFC writes "Müller" as
   `M\X2\00FC\X0\ller`, so a search for the name finds nothing although it is there.
 - **IfcPatch `PurgeData`.** It deletes all properties, types and materials, and
   leaves the author in the file header and the map coordinates in place.
-- **Search and replace on the raw text.** It breaks references and encodings.

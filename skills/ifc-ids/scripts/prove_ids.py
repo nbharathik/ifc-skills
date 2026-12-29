@@ -121,6 +121,8 @@ def noticed(model, element, facet, stand_in, how):
                 if how == "missing":
                     undo.enter_context(changed(prop, "Name", BROKEN))
                 elif prop.is_a("IfcPropertySingleValue"):
+                    if prop.NominalValue is None:
+                        continue  # the value that counts is elsewhere, such as at the element when the type has none
                     old = prop.NominalValue
                     new = model.create_entity(old.is_a(), wrong_value(old.wrappedValue, how))
                     undo.enter_context(changed(prop, "NominalValue", new))

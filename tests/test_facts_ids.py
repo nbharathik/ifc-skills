@@ -49,6 +49,19 @@ def test_a_typo_in_the_filter_passes_unless_required():
     assert check(typo(), [rating()], "required") == (False, 0, [])
 
 
+def test_a_filter_on_a_property_skips_elements_without_it():
+    model, _ = build(bare=True)
+    outside = [
+        Entity("IFCWALL"),
+        Property(propertySet="Pset_WallCommon", baseName="IsExternal", dataType="IFCBOOLEAN", value="true"),
+    ]
+    assert check(outside, [rating()], model=model) == (False, 8, ["Wall 1 West"])
+    wall = next(w for w in model.by_type("IfcWall") if w.Name == "Wall 1 West")
+    for relation in wall.IsDefinedBy:
+        model.remove(relation)
+    assert check(outside, [rating()], model=model) == (True, 7, []), "the wall without a rating is not looked at"
+
+
 def test_prohibited_fails_when_something_applies():
     assert check([Entity("IFCBUILDINGELEMENTPROXY")], [], "prohibited")[:2] == (False, 1)
     assert check([Entity("IFCPILE")], [], "prohibited")[:2] == (True, 0)

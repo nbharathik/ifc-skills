@@ -1,5 +1,6 @@
 """compare.py and takeoff.py give the known answers, for every schema and unit, and report nothing else."""
 
+import argparse
 import csv
 import json
 import pathlib
@@ -12,8 +13,8 @@ import models
 import numpy as np
 import pytest
 from common import (
-    LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, cut_cabinets, drawn, faces, house_file, make_odd,
-    named, prism, program, quiet, rectangle, save,
+    LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, command, cut_cabinets, drawn, faces, house_file,
+    make_odd, named, prism, program, quiet, rectangle, save,
 )
 
 import ifcopenshell
@@ -26,6 +27,7 @@ import ifcopenshell.api.material
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
 import ifcopenshell.api.spatial
+import ifcopenshell.api.system
 import ifcopenshell.api.type
 import ifcopenshell.api.unit
 import ifcopenshell.guid
@@ -117,7 +119,15 @@ CHANGES = {  # name: (edit, added, deleted, changed elements, changed types, {wh
         {"storey": 1},
     ),
     "a deleted element": (lambda m, g: api.root.remove_product(m, product=m.by_guid(g["proxy"])), 0, 1, 0, 0, {}),
+    "a deleted door": (lambda m, g: api.root.remove_product(m, product=m.by_guid(g["front_door"])), 0, 1, 0, 0, {}),
+    "a deleted wall": (
+        lambda m, g: api.root.remove_product(m, product=m.by_guid(g["south"])), 0, 1, 1, 0, {"in opening of": 1}
+    ),
     "a new element": (lambda m, g: api.root.create_entity(m, ifc_class="IfcFurniture", name="Chair"), 1, 0, 0, 0, {}),
+}
+WARNINGS = {
+    "an opening elsewhere": "1 doors or windows are not where they were in their opening",
+    "a deleted door": "1 deleted doors or windows have left their opening in the wall",
 }
 
 
@@ -134,8 +144,79 @@ def test_compare_finds_exactly_the_change(name):
         changed,
         types,
     )
-    assert report["most_changed"] == what and not report["warnings"]
+    assert report["most_changed"] == what
+    assert [WARNINGS.get(name, "none") in w for w in report["warnings"]] == [True] * (name in WARNINGS)
     json.dumps(report)  # nothing in it that JSON cannot hold
+
+
+def test_compare_says_that_only_the_wall_was_moved():
+    path, facts = house_file()
+    model = ifcopenshell.open(path)
+    wall = model.by_guid(facts["guids"]["south"])
+    move(model, wall, 200)
+    alone = compare(path, save(model, "wall-alone.ifc"))
+    assert [(i["name"], i["changes"][0]["what"]) for i in alone["changed_items"]] == [("Wall G South", "position")]
+    assert ["1 doors or windows are not where they were" in w for w in alone["warnings"]] == [True]
+    move(model, model.by_guid(facts["guids"]["front_door"]), 200)
+    both = compare(path, save(model, "wall-and-door.ifc"))
+    assert both["changed"] == 2 and not both["warnings"]
+    assert both["changed_by_class"] == {"IfcDoor": {"position": 1}, "IfcWall": {"position": 1}}
+
+
+def test_compare_sees_small_numbers_and_what_is_stored_twice():
+    """A cable of 2.5 instead of 1.5 mm2 is a change of 0.000001 m2, and public Revit files have walls with the same
+    quantity twice."""
+    b = bench()
+    cable, chair = (drawn(b, "IfcFurniture", name, rectangle(0, 0, 1, 1)) for name in ("Cable", "Chair"))
+    b.pset(cable, "Cable", {"CrossSection": b.m.create_entity("IfcAreaMeasure", 1.5e-6)})
+    for rating in ("F30", "F90"):
+        b.pset(chair, f"Fire {rating}", {"FireRating": rating})
+    first, second = (pset for pset in b.m.by_type("IfcPropertySet") if pset.Name.startswith("Fire"))
+    first.Name = second.Name = "Fire"
+    b.done()
+    old = save(b.m, "small.ifc")
+    first.HasProperties[0].NominalValue.wrappedValue = "F60"
+    named(b.m, "CrossSection", "IfcProperty").NominalValue.wrappedValue = 2.5e-6
+    assert [i["changes"] for i in compare(old, save(b.m, "small-new.ifc"))["changed_items"]] == [
+        [{"what": "property.Cable.CrossSection", "old": 1.5e-6, "new": 2.5e-6}],
+        [{"what": "property.Fire.FireRating", "old": ["F30", "F90"], "new": ["F60", "F90"]}],
+    ]
+
+
+def test_compare_sees_a_move_to_another_storey_of_the_same_name():
+    """As in a file with two buildings."""
+    b = bench()
+    other = b.make("IfcBuildingStorey", "Ground", at=models.matrix(50))
+    chair = drawn(b, "IfcFurniture", "Chair", rectangle(0, 0, 1, 1))
+    b.done()
+    old = save(b.m, "two-grounds.ifc")
+    api.spatial.assign_container(b.m, products=[chair], relating_structure=other)
+    (item,) = compare(old, save(b.m, "other-ground.ifc"))["changed_items"]
+    assert item["changes"] == [
+        {"what": "storey", "old": f"Ground ({b.storey.GlobalId})", "new": f"Ground ({other.GlobalId})"}]
+
+
+def test_compare_without_shapes_sees_what_was_turned():
+    path, facts = house_file()
+    model = ifcopenshell.open(path)
+    turned = placement_util.get_local_placement(model.by_guid(facts["guids"]["column"]).ObjectPlacement)
+    turned = turned @ models.matrix(degrees=90)
+    api.geometry.edit_object_placement(model, model.by_guid(facts["guids"]["column"]), matrix=turned, is_si=False)
+    report = compare(path, save(model, "turned.ifc"), geometry=False)
+    assert (report["changed"], report["changes_by_kind"]) == (1, {"orientation": 1})
+
+
+def test_compare_matches_elements_that_are_there_twice():
+    """In the same place, with the same name and with new GlobalIds."""
+    b = bench()
+    for _ in range(2):
+        drawn(b, "IfcFurniture", "Chair", rectangle(0, 0, 1, 1))
+    b.done()
+    old = save(b.m, "chairs.ifc")
+    for chair in b.m.by_type("IfcFurniture"):
+        chair.GlobalId = ifcopenshell.guid.new()
+    report = compare(old, save(b.m, "chairs-new.ifc"))
+    assert report["matched_by"]["place"] == 2 and not report["added"] + report["deleted"] + report["changed"]
 
 
 def test_a_change_on_a_type_says_how_many_elements_it_affects():
@@ -179,30 +260,46 @@ def test_unrelated_files_are_not_reported_as_changes(tmp_path):
     assert "cannot be compared element by element" in report["warnings"][0]
 
 
-def test_a_shifted_model_is_one_warning():
+@pytest.mark.parametrize("shift", [25.0, 12.345, 0.005])  # rounded to 1 cm, the last two would be up or down
+def test_a_shifted_model_is_one_warning(shift):
     path, _ = house_file(bare=True)
     model = ifcopenshell.open(path)
     site = model.by_type("IfcSite")[0]
     api.geometry.edit_object_placement(
         model,
         product=site,
-        matrix=np.array([[1, 0, 0, 25.0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]),
+        matrix=np.array([[1, 0, 0, shift], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]),
         should_transform_children=True,
     )
-    assert any("shifted by (25.0, 0.0, 0.0) m" in w for w in compare(path, save(model, "shifted.ifc"))["warnings"])
+    warnings = compare(path, save(model, "shifted.ifc"))["warnings"]
+    assert any(f"shifted by [{shift}, 0.0, 0.0] m" in w for w in warnings), warnings
+
+
+def test_moved_rooms_are_no_shifted_model():
+    b = bench()
+    b.wall("Wall", b.storey, models.matrix(), 4, 0.3)
+    rooms = [b.box(b.make("IfcSpace", f"Room {i}", at=models.matrix(5 * i, 1, 0)), 4, 4, 2.5) for i in range(3)]
+    api.aggregate.assign_object(b.m, products=rooms, relating_object=b.storey)
+    path = save(b.m, "rooms.ifc")
+    for i, room in enumerate(rooms):
+        api.geometry.edit_object_placement(b.m, product=room, matrix=models.matrix(5 * i, 3, 0))
+    b.done()
+    report = compare(path, save(b.m, "moved-rooms.ifc"))
+    assert report["changed_by_class"] == {"IfcSpace": {"position": 3}} and not report["warnings"]
 
 
 def test_compare_on_the_command_line():
-    path, _ = house_file()
-    out = TEMP / "changes.json"
-    done = subprocess.run(
-        [sys.executable, str(SKILLS / "ifc/scripts/compare.py"), path, path, "--out", str(out), "--no-geometry"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["changed"] == 0 and json.loads(out.read_text(encoding="utf-8"))["unchanged"] > 20
+    """What it prints is short. The file has everything."""
+    path, facts = house_file()
+    model, out = ifcopenshell.open(path), TEMP / "changes.json"
+    set_property(model, model.by_guid(facts["guids"]["column"]), "Notes", {f"Note {n}": "new" for n in range(9)})
+    for wall in model.by_type("IfcWall"):
+        move(model, wall, 5)
+    done = command(SKILLS / "ifc/scripts/compare.py", path, save(model, "many.ifc"), "--out", out, "--limit", 20)
+    printed, written = json.loads(done.stdout), json.loads(out.read_text(encoding="utf-8"))
+    assert [i["class"] for i in printed["changed_items"]] == ["IfcWall"] * 9 + ["IfcColumn"], "what moved comes first"
+    assert len(printed["changed_items"][-1].pop("changes")) == 5 and len(written["changed_items"][-1]["changes"]) == 9
+    assert printed["changed_items"][-1]["changes_not_shown"] == 4 and written["unchanged"] > 20
 
 
 def test_compare_trusts_the_definition_more_than_the_mesh(monkeypatch):
@@ -406,6 +503,19 @@ def test_compare_says_when_other_units_differ():
     ]
 
 
+def test_a_saved_file_has_no_other_units():
+    """IfcOpenShell 0.8.4 writes 15 digits of every number, and Revit files have 16 for a degree."""
+    b = bench()
+    api.unit.assign_unit(b.m, units=[api.unit.add_conversion_based_unit(b.m, name="degree")])
+    b.done()
+    paths = []
+    for degree in (0.01745329251994328, 0.0174532925199433, 0.02):
+        b.m.by_type("IfcMeasureWithUnit")[-1].ValueComponent.wrappedValue = degree
+        paths.append(save(b.m, f"degree-{len(paths)}.ifc"))
+    again, other = (compare(paths[0], path)["warnings"] for path in paths[1:])
+    assert not again and "different units for ['PLANEANGLEUNIT']" in other[0]
+
+
 def test_compare_does_not_lose_elements_that_share_a_globalid():
     model, facts = build(bare=True)
     twin = model.by_guid(facts["guids"]["north"])
@@ -419,7 +529,8 @@ def test_compare_does_not_lose_elements_that_share_a_globalid():
     assert (report["added"], report["deleted"]) == (1, 1), "not found again, so it is not hidden"
     api.root.remove_product(model, product=twin)
     report = compare(old, save(model, "one-left.ifc"))
-    assert [i["name"] for i in report["deleted_items"]][:1] == ["Wall G North"] and report["changed"] == 0
+    assert [i["name"] for i in report["deleted_items"]][:1] == ["Wall G North"]
+    assert report["changes_by_kind"] == {"in opening of": 2}, "its two windows"
 
 
 # ---- takeoff.py ----------------------------------------------------------------------------------
@@ -441,18 +552,87 @@ def test_takeoff_totals(schema, unit):
 
 def test_takeoff_of_columns_slabs_and_round_ducts():
     path, facts = house_file()
-    total = lambda cls: takeoff(path, cls)[1]["totals"]["measured Volume"]["total"]
+    total = lambda cls, what="Volume": takeoff(path, cls)[1]["totals"][f"measured {what}"]["total"]
     assert total("IfcColumn") == pytest.approx(facts["column_volume"], abs=1e-3)
     assert total("IfcSlab") == pytest.approx(3 * facts["slab_volume_each"], abs=1e-3)
     assert total("IfcDuctSegment") == pytest.approx(np.pi * 0.1**2 * 6.0, abs=1e-3), "round shapes are not too small"
+    assert (total("IfcColumn", "Length"), total("IfcDuctSegment", "Length")) == (models.HEIGHT, 6.0)
+
+
+@pytest.mark.parametrize("schema, unit", [("IFC2X3", "mm"), ("IFC4", "m"), ("IFC4X3", "mm")])
+def test_takeoff_measures_the_length_of_straight_pieces(schema, unit):
+    """A duct that is wider than long is drawn as a box like any other. Only its two connections tell the length."""
+    b = bench(schema, unit)
+    steel = [(0, 0), (0.2, 0), (0.2, 0.02), (0.11, 0.02), (0.11, 0.28), (0.2, 0.28),
+             (0.2, 0.3), (0, 0.3), (0, 0.28), (0.09, 0.28), (0.09, 0.02), (0, 0.02)]
+    askew = models.matrix(3, 4, 5, 30) @ np.array([[1.0, 0, 0, 0], [0, 0.6, -0.8, 0], [0, 0.8, 0.6, 0], [0, 0, 0, 1]])
+    drawn(b, "IfcBeam", "steel 6.0", steel, height=6.0, at=askew)
+    drawn(b, "IfcMember", "square 0.5", rectangle(0, 0, 0.1, 0.1), height=0.5)
+    drawn(b, "IfcMember", "bent", CORNER, height=0.2)
+    pipe = "IfcFlowSegment" if schema == "IFC2X3" else "IfcDuctSegment"
+    for name, connections in (("wide 0.4", ((0, 0.25, 0.2), (0.4, 0.25, 0.2))), ("wide, too short to tell", ())):
+        duct = drawn(b, pipe, name, rectangle(0, 0, 0.4, 0.5), height=0.3)
+        for place in connections:
+            port = api.system.add_port(b.m, element=duct)
+            api.geometry.edit_object_placement(b.m, product=port, matrix=models.matrix(*place))
+    b.done()
+    path = save(b.m, "long.ifc")
+    for cls, notes in (("IfcBeam", 0), ("IfcMember", 1), ("IfcFlowSegment", 1)):
+        rows, report = takeoff(path, cls)
+        assert {r["name"]: r.get("measured Length") for r in rows} == {
+            r["name"]: float(r["name"].split()[1]) if r["name"][-1].isdigit() else None for r in rows}
+        assert sum(note.startswith("no length for 1 elements") for note in report["notes"]) == notes
+
+
+@pytest.mark.parametrize("schema, unit", [("IFC2X3", "m"), ("IFC4", "mm"), ("IFC4X3", "mm")])
+def test_takeoff_measures_the_opening_of_doors_and_windows(schema, unit):
+    """The frame can cover the wall around it. In public Revit files the stored Area is up to 1.6 times the opening."""
+    b = bench(schema, unit)
+    wall = drawn(b, "IfcWall", "Wall", rectangle(0, 0, 9, 0.3), at=models.matrix(2, 2, 0, 40))
+    roof = drawn(b, "IfcSlab", "Roof", rectangle(0, 0, 9, 9), height=0.3, at=models.matrix(0, 0, 6))
+    at = lambda *place: models.matrix(2, 2, 0, 40) @ models.matrix(*place)
+    door = b.box(b.make("IfcDoor", "door", b.storey, at(0.9, 0.3)), 1.2, 0.05, 2.2)
+    b.opening(wall, at(1, -0.1), 1.0, 0.5, 2.1, door)
+    light = b.box(b.make("IfcWindow", "skylight", b.storey, models.matrix(3, 3, 6.3)), 1.0, 1.5, 0.1)
+    b.opening(roof, models.matrix(3, 3, 5.9), 1.0, 1.5, 0.5, light)
+    shared = b.box(b.make("IfcWindow", "one of two in an opening", b.storey, at(4, 0.1, 1)), 1.0, 0.05, 1.2)
+    b.opening(wall, at(4, -0.1, 1), 2.0, 0.5, 1.2, shared)
+    b.box(b.make("IfcWindow", "without an opening", b.storey, at(4, 3)), 1.0, 0.05, 1.4)
+    for element, area in ((door, 3.3), (light, 1.5)):
+        width, height = (1.0, 2.1) if element == door else (1.0, 1.5)
+        b.qto(element, "Qto_DoorBaseQuantities", {"Width": width * b.k, "Height": height * b.k, "Area": area})
+    b.done()
+    path = save(b.m, "doors.ifc")
+    (row,), report = takeoff(path, "IfcDoor")
+    assert row["measured Area"] == 2.1 and row["flags"] == "stored Area is larger than Width times Height"
+    rows, report = takeoff(path, "IfcWindow")
+    assert {r["name"]: r["measured Area"] for r in rows} == {
+        "skylight": 1.5, "one of two in an opening": 1.2, "without an opening": 1.4}
+    assert report["measured_area_method"] == {
+        "opening of the door or window": 1, "width times height of the shape, frame included": 2}
+    assert not report["flags"]
 
 
 def test_takeoff_groups():
     path, _ = house_file()
-    count = lambda by: {g[by]: g["count"] for g in takeoff(path, "IfcWall", by)[1]["groups"]}
+    count = lambda by, cls="IfcWall": {g[by]: g["count"] for g in takeoff(path, cls, by)[1]["groups"]}
     assert count("type") == {"EXT-300": 7, "INT-100": 1, "no type": 1}
     assert count("storey") == {"Ground Floor": 5, "First Floor": 4}
     assert count("material") == {"Plaster + Concrete C30/37 + Mineral wool": 7, "Gypsum block": 1, "no material": 1}
+    assert count("Pset_WallCommon.FireRating") == {"F90": 7, "no value": 2}
+    assert count("name", "IfcSpace") == {"G.01 Büro Müller": 1, "G.02 Living": 1}
+    with pytest.raises(argparse.ArgumentTypeError, match="Pset_WallCommon.FireRating"):
+        program("ifc", "takeoff").grouping("colour")
+
+
+def test_takeoff_shows_the_largest_groups_first():
+    """With 20 groups shown, many small elements would otherwise hide one that holds most of the concrete."""
+    b = bench()
+    for name in ("small", "small", "large"):
+        drawn(b, "IfcFooting", name, rectangle(0, 0, 9 if name == "large" else 1, 1))
+    b.done()
+    groups = takeoff(save(b.m, "footings.ifc"), "IfcFooting", "name")[1]["groups"]
+    assert [(g["name"], g["count"]) for g in groups] == [("large", 1), ("small", 2)]
 
 
 @pytest.mark.parametrize("schema, unit", [("IFC2X3", "mm"), ("IFC4", "mm"), ("IFC4", "m"), ("IFC4X3", "mm")])
@@ -473,6 +653,24 @@ def test_takeoff_measures_the_floor_of_rooms(schema, unit):
         (pytest.approx(20), pytest.approx(volume)) for volume in (60, 40, 60)]
     assert report["flags"] == {
         "stored NetFloorArea disagrees with the shape": {"count": 1, "sample": [rows[1]["GlobalId"]]}}
+
+
+def test_takeoff_measures_a_roof_by_its_parts():
+    """Many programs give the roof itself no shape. Its slabs hold it, and they are not of the class IfcRoof."""
+    b = bench()
+    roof, frame = (b.make(cls, cls, b.storey, models.matrix()) for cls in ("IfcRoof", "IfcElementAssembly"))
+    slabs = [drawn(b, "IfcSlab", "Slope", rectangle(0, 0, 4, 5), height=0.2) for _ in range(2)]
+    post = drawn(b, "IfcMember", "Post", rectangle(0, 0, 0.1, 0.1))
+    for whole, parts in ((roof, [*slabs, frame]), (frame, [post])):
+        api.aggregate.assign_object(b.m, products=parts, relating_object=whole)
+    b.done()
+    path = save(b.m, "roof.ifc")
+    rows, report = takeoff(path, "IfcRoof")
+    assert report["totals"]["measured Area"] == {"total": 40.0, "from": 2}
+    assert sorted(r["class"] for r in rows) == ["IfcMember", "IfcSlab", "IfcSlab"]
+    assert report["notes"][0] == (
+        "2 assemblies without a shape are left out because their parts are counted: 2 IfcSlab, 1 IfcMember")
+    assert takeoff(path, "IfcElement")[1]["totals"] == report["totals"], "nothing is counted twice"
 
 
 def test_takeoff_puts_rooms_and_their_furniture_on_a_storey():
@@ -538,10 +736,12 @@ def test_takeoff_flags_impossible_numbers():
         "Wall G South": {"NetSideArea": 99.0}, "Wall G North": {"NetVolume": 0.5},
         "Wall G Inner": {"GrossVolume": 500.0},
         "Wall G West": {"GrossVolume": 0.5}, "Wall G East": {"GrossSurfaceArea": 9266.644},
+        "Wall 1 South": {"GrossSideArea": 270.0},
     }
     for name, values in wrong.items():
         sizes = element_util.get_pset(named(model, name), "Qto_WallBaseQuantities")
-        api.pset.edit_qto(model, qto=model.by_id(sizes["id"]), properties=values)
+        sizes = model.by_id(sizes["id"]) if sizes else api.pset.add_qto(model, named(model, name), "Sizes")
+        api.pset.edit_qto(model, qto=sizes, properties=values)
     rows, report = takeoff(save(model, "wrong.ifc"), "IfcWall")
     assert {r["name"]: r["flags"] for r in rows if r["flags"]} == {
         "Wall G South": "NetSideArea is larger than GrossSideArea; stored NetSideArea disagrees with the shape",
@@ -549,6 +749,7 @@ def test_takeoff_flags_impossible_numbers():
         "Wall G Inner": "stored GrossVolume is over 3 times the shape",
         "Wall G West": "NetVolume is larger than GrossVolume; stored GrossVolume is smaller than the shape",
         "Wall G East": "stored GrossSurfaceArea is larger than the surface of the shape",
+        "Wall 1 South": "stored GrossSideArea is over 3 times the shape",
     }
     assert report["totals"]["stored GrossSurfaceArea"]["flagged"] == 1
 
@@ -578,9 +779,14 @@ def test_takeoff_does_not_count_parts_twice():
     api.aggregate.assign_object(b.m, products=[between], relating_object=whole)
     layer = b.wall("Part of a part", None, models.matrix(), 5.0, 0.1)
     api.aggregate.assign_object(b.m, products=[layer], relating_object=between)
+    numbers = b.make("IfcWall", "Only numbers", storey, models.matrix(0, 9, 0))  # it counts, with the volume of the part
+    b.qto(numbers, "Qto_WallBaseQuantities", {"NetVolume": 1.08})
+    shape = b.wall("Its shape", None, models.matrix(0, 9, 0), 4.0, 0.1)
+    api.aggregate.assign_object(b.m, products=[shape], relating_object=numbers)
     b.done()
     rows, report = takeoff(save(b.m, "parts.ifc"), "IfcWall")
-    assert sorted(r["name"] for r in rows) == ["Real part", "Whole"] and len(report["notes"]) == 3
+    assert {r["name"]: r["measured Volume"] for r in rows} == {"Real part": 1.08, "Whole": 2.7, "Only numbers": 1.08}
+    assert not report["flags"] and len(report["notes"]) == 3
 
 
 ANGLES = np.radians(np.linspace(0, 90, 61))
@@ -593,6 +799,8 @@ ODD_SHAPES = {  # name: (plans of its solids, height, thickness of the material 
     "one solid per layer": ([rectangle(0, y, 5, y + 0.1) for y in (0, 0.1, 0.2)], 3.0, 0.3, 15.0),
     "layers with a cavity": ([rectangle(0, y, 5, y + 0.1) for y in (0, 0.2)], 3.0, 0.3, 15.0),
     "layers that end apart": ([rectangle(0, 0, 5, 0.1), rectangle(0.5, 0.1, 5, 0.2)], 3.0, 0.2, 14.25),
+    "insulation on half of it": ([rectangle(0, 0, 5, 0.2), rectangle(0, 0.2, 2.5, 0.3)], 3.0, 0.3, 15.0),
+    "one solid written twice": ([rectangle(0, 0, 5, 0.2)] * 2, 3.0, 0.2, 15.0),
     "a recess": ([RECESS], 3.0, 0.3, 15.0),
     "lower than it is thick": ([rectangle(0, 0, 5, 0.8)], 0.5, 0.8, 2.5),
     "thicker than it is long": ([rectangle(0, 0, 0.1, 0.3)], 3.0, 0.3, 0.3),
@@ -617,8 +825,20 @@ def test_takeoff_areas_of_odd_walls(schema, unit):
     }
     assert not report["flags"] and len(report["notes"]) == 2
     assert report["measured_area_method"] == {
-        "main face of the shape": 7, "volume / material layers, because the shape is not flat": 2,
+        "main face of the shape": 9, "volume / material layers, because the shape is not flat": 2,
     }
+
+
+def test_takeoff_counts_a_body_once_that_is_written_three_times():
+    """Revit does this with duct fittings: a public model came out with 119 m3 of them instead of 40. The two braces
+    of a cross have the same extent, the same middle and the same surface, but they are two."""
+    b = bench()
+    drawn(b, "IfcMember", "one", *[rectangle(0, 0, 4, 0.1)] * 3, height=0.1)
+    brace = [(0, 0), (0.1, 0), (4, 3.9), (4, 4), (3.9, 4), (0, 0.1)]
+    drawn(b, "IfcMember", "a cross", brace, [(4 - x, y) for x, y in brace[::-1]], height=0.1)
+    b.done()
+    rows, _ = takeoff(save(b.m, "copies.ifc"), "IfcMember")
+    assert [r["measured Volume"] for r in rows] == [0.04, 0.158]
 
 
 def test_takeoff_area_of_a_gable_roof():
@@ -768,7 +988,8 @@ def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
             keep = ids != ids.max()
             faces = np.array(shape.geometry.faces).reshape(-1, 3)[keep].ravel()
             geometry = types.SimpleNamespace(verts=shape.geometry.verts, faces=faces, item_ids=ids[keep])
-            yield types.SimpleNamespace(id=shape.id, geometry=geometry)
+            matrix = shape.transformation_buffer
+            yield types.SimpleNamespace(id=shape.id, geometry=geometry, transformation_buffer=matrix)
 
     monkeypatch.setattr(helper, "shapes", lose_the_last_part)
     rows, report = takeoff(path, "IfcFurniture")

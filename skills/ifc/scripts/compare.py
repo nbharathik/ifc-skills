@@ -178,14 +178,25 @@ class Model:
         ids = [relation.RelatedOpeningElement.id() for relation in getattr(item, "HasOpenings", ())]
         return [self.shapes[id_] for id_ in ids if id_ in self.shapes]
 
+    def in_opening(self, item):
+        """How far a door or window is from the middle of its opening, and how large both are."""
+        for hole in (self.shapes.get(r.RelatingOpeningElement.id()) for r in getattr(item, "FillsVoids", ())):
+            if hole and (own := self.shapes.get(item.id())):
+                return np.linalg.norm(own.centre - hole.centre), own.area, hole.area
+
     def place(self, item):
         """Where the item is, in metres: the centre of its shape, or else its placement."""
         if item.id() in self.shapes:
             return self.shapes[item.id()].centre
-        placement = getattr(item, "ObjectPlacement", None)
-        if placement is None:
+        return None if (matrix := self.placement(item)) is None else matrix[:3, 3]
+
+    def placement(self, item):
+        """The matrix that places the item in the world, in metres."""
+        if getattr(item, "ObjectPlacement", None) is None:
             return None
-        return placement_util.get_local_placement(placement)[:3, 3] * self.factor["LENGTHUNIT"]
+        matrix = placement_util.get_local_placement(item.ObjectPlacement).copy()
+        matrix[:3, 3] *= self.factor["LENGTHUNIT"]
+        return matrix
 
     def flatten(self, prop, prefix=""):
         """Every kind of property and quantity as (name, value in SI) pairs."""
@@ -251,14 +262,19 @@ class Model:
             facts["storey"] = container.Name if container else None
             parent = element_util.get_aggregate(item)
             facts["part of"] = (parent.Name or parent.is_a()) if parent else None
+            wall = host(item)
+            facts["in opening of"] = (wall.Name or wall.is_a()) if wall else None
             facts["group"] = sorted(str(g.Name) for g in element_util.get_groups(item)) or None
+        several = collections.defaultdict(list)  # some exporters write a set or a quantity twice
         for definition in sets:
             for each in (definition if isinstance(definition, tuple) else (definition,)):
                 members = getattr(each, "HasProperties", None) or getattr(each, "Quantities", None) or ()
                 label = "quantity" if each.is_a("IfcElementQuantity") else "property"
                 for prop in members:
                     for name, value in self.flatten(prop):
-                        facts[f"{label}.{each.Name}.{name}"] = value
+                        several[f"{label}.{each.Name}.{name}"].append(value)
+        for key, values in several.items():
+            facts[key] = values[0] if all(same(values[0], v) for v in values) else sorted(values, key=str)
         facts["material"] = self.material(item)
         codes = []
         for reference in classification_util.get_references(item, should_inherit=False):
@@ -285,13 +301,20 @@ class Model:
         return names if len(names) > 1 else names[0]  # a list of one says the same as the material itself
 
 
+def host(item):
+    """The wall or roof whose opening a door or window fills."""
+    for fills in getattr(item, "FillsVoids", ()):
+        for voids in fills.RelatingOpeningElement.VoidsElements:
+            return voids.RelatingBuildingElement
+
+
 def same(a, b):
     if a in (None, "", []) and b in (None, "", []):
         return True
     if isinstance(a, bool) or isinstance(b, bool):
         return a is b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return abs(a - b) <= max(1e-6, 1e-6 * max(abs(a), abs(b)))
+        return abs(a - b) <= max(1e-9, 1e-6 * max(abs(a), abs(b)))  # 1e-6 m2 is the difference between two cables
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
     return a == b
@@ -327,12 +350,16 @@ def match(old, new):
     for item in right.values():
         if item.is_a("IfcElement") and (where := new.place(item)) is not None:
             candidates[(family(item), item.Name)].append((where, item))
+    places = {key: (np.array([p for p, _ in found], dtype=float), [i for _, i in found])
+              for key, found in candidates.items()}
     for item in [i for i in left.values() if i.is_a("IfcElement")]:
-        where = old.place(item)
-        near = [(np.abs(p - where).max(), i.id()) for p, i in candidates[(family(item), item.Name)]
-                if where is not None and i.id() in right]
-        if near and min(near)[0] <= 0.01:
-            pair(item, right[min(near)[1]], "place")
+        where, there = old.place(item), places.get((family(item), item.Name))
+        if where is None or there is None:
+            continue
+        apart = np.abs(there[0] - where).max(1)
+        if apart[near := apart.argmin()] <= 0.01:
+            pair(item, there[1][near], "place")
+            there[0][near] = np.inf  # taken
 
     # Types often get new ids and share names, so follow their elements first.
     follow = collections.defaultdict(set)
@@ -363,8 +390,8 @@ def alike(a, b):
             if len(a) != len(b):
                 return False
             todo += zip(a, b)
-        elif a != b:
-            return False
+        elif a != b and not (isinstance(a, float) and isinstance(b, float) and math.isclose(a, b, rel_tol=1e-12)):
+            return False  # IfcOpenShell 0.8.4 writes 15 digits of a number, others 16
     return True
 
 
@@ -445,7 +472,8 @@ def facts(model):
 def tell_once(old, new, a, b, before, after, partner):
     """Leave out what the type, the storey or the whole will say itself, such as its new name."""
     storey = lambda item: element_util.get_container(item, should_get_direct=True)
-    for what, find in (("type", element_util.get_type), ("storey", storey), ("part of", element_util.get_aggregate)):
+    for what, find in (("type", element_util.get_type), ("storey", storey), ("part of", element_util.get_aggregate),
+                       ("in opening of", host)):
         x, y = find(a), find(b)
         if x is None or y is None:
             continue
@@ -454,6 +482,8 @@ def tell_once(old, new, a, b, before, after, partner):
             if what == "type":  # it also tells its layers, unless the element has its own
                 if same(old.material(x), before["material"]) and same(new.material(y), after["material"]):
                     del before["material"], after["material"]
+        elif what != "type" and x.id() in partner and same(x.Name, y.Name):  # another storey with the same name
+            before[what], after[what] = (f"{i.Name} ({i.GlobalId})" for i in (x, y))
         elif what == "type" and same(x.Name, y.Name):  # another type with the same name: say what is different
             for facts, model, type_ in ((before, old, x), (after, new, y)):
                 facts.update((f"type.{k}", v) for k, v in model.describe(type_).items() if k != "attribute.Tag")
@@ -462,7 +492,7 @@ def tell_once(old, new, a, b, before, after, partner):
 def compare(old_path, new_path, geometry=True):
     old, new = Model(old_path, geometry), Model(new_path, geometry)
     pairs, how, gone, fresh = match(old, new)
-    changes, moves, redrawn = [], collections.Counter(), collections.Counter()
+    changes, moves, redrawn = [], [], collections.Counter()
     same_units = alike(*(tuple(model.file.by_type("IfcUnitAssignment")) for model in (old, new)))
     partner = {a.id(): b.id() for a, b in pairs}
     for a, b in pairs:
@@ -470,25 +500,30 @@ def compare(old_path, new_path, geometry=True):
         if not a.is_a("IfcTypeObject"):
             tell_once(old, new, a, b, before, after, partner)
         found = [(k, before.get(k), after.get(k)) for k in {**before, **after} if not same(before.get(k), after.get(k))]
+        drawn = []
         x, y = old.shapes.get(a.id()), new.shapes.get(b.id())
         moved, cut = shape_change(x, y), opening_change(x, y, old.openings(a), new.openings(b))
         if (moved or cut) and same_units and drawn_alike(a, b):
             moved = cut = None
         if moved and not (cut and moved[0] == "orientation"):
-            found.append(moved)
+            drawn.append(moved)
             was, now = (drawn_as(a), drawn_as(b)) if moved[0] == "shape" and x and y else (None, None)
             if was and now and not was & now:
                 moved[1]["drawn_as"], moved[2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
                 redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
-            if moved[0] == "position":
-                moves[tuple(round(y - x, 2) for x, y in zip(moved[1], moved[2]))] += 1
         if cut:
-            found.append(cut)
+            drawn.append(cut)
+        if x and y:
+            moves.append(y.centre - x.centre)
         if not x and not y and not a.is_a("IfcTypeObject"):  # without a shape, only the placement tells
-            p, q = old.place(a), new.place(b)
-            if p is not None and q is not None and np.abs(p - q).max() > TOLERANCE:
-                found.append(("position", [round(float(v), 4) for v in p], [round(float(v), 4) for v in q]))
-        if found:
+            p, q = old.placement(a), new.placement(b)
+            if p is not None and q is not None:
+                moves.append(q[:3, 3] - p[:3, 3])
+                if np.abs(moves[-1]).max() > TOLERANCE:
+                    drawn.append(("position", *([round(float(v), 4) for v in m[:3, 3]] for m in (p, q))))
+                elif np.abs(p - q).max() > TOLERANCE:
+                    drawn.append(("orientation", "as placed before", "turned in place"))
+        if found := drawn + found:
             entry = {"GlobalId": b.GlobalId, "class": b.is_a(), "name": b.Name}
             if a.GlobalId != b.GlobalId:
                 entry["old_GlobalId"] = a.GlobalId
@@ -506,8 +541,9 @@ def compare(old_path, new_path, geometry=True):
                         "counts as real changes.")
     elif elements and sum(a.GlobalId != b.GlobalId for a, b in elements) > 0.5 * len(elements):
         warnings.append("The exporter did not keep GlobalIds. Most elements were matched another way; see matched_by.")
-    if moves and moves.most_common(1)[0][1] > 0.8 * max(len(elements), 1):
-        warnings.append(f"The whole model was shifted by {moves.most_common(1)[0][0]} m; this is one change, not many.")
+    shift = np.median(moves, 0) if moves else np.zeros(3)
+    if abs(shift).max() > TOLERANCE and (abs(moves - shift).max(1) <= TOLERANCE).mean() > 0.8:
+        warnings.append(f"The whole model was shifted by {shift.round(3).tolist()} m; this is one change, not many.")
     if sum(redrawn.values()):
         shapes = sum(c["what"] == "shape" for i in changes for c in i["changes"])
         warnings.append(f"{sum(redrawn.values())} of {shapes} changed shapes still fill the same box but are drawn in "
@@ -527,6 +563,16 @@ def compare(old_path, new_path, geometry=True):
             warnings.append(f"{os.path.basename(model.path)}: {twice} items share their GlobalId with another one, "
                             "which IFC forbids. They were matched by Tag, place or name, or else count as added or "
                             "deleted.")
+    unfilled = {o.GlobalId for o in new.file.by_type("IfcOpeningElement") if o.VoidsElements and not o.HasFillings}
+    holes = [r.RelatingOpeningElement.GlobalId for i in gone for r in getattr(i, "FillsVoids", ())]
+    if holes := [guid for guid in holes if guid in unfilled]:
+        warnings.append(f"{len(holes)} deleted doors or windows have left their opening in the wall: "
+                        + ", ".join(holes[:5]))
+    loose = [b.GlobalId for a, b in elements if (x := old.in_opening(a)) and (y := new.in_opening(b))
+             and abs(x[0] - y[0]) > TOLERANCE and np.allclose(x[1:], y[1:], rtol=0.001)]
+    if loose:
+        warnings.append(f"{len(loose)} doors or windows are not where they were in their opening, as if only the wall "
+                        f"or only the opening had been moved: {', '.join(loose[:5])}")
     lost = collections.Counter(
         a.is_a() for a, b in pairs if a.id() in old.shapes and b.id() not in new.shapes)
     if lost:
@@ -544,6 +590,10 @@ def compare(old_path, new_path, geometry=True):
     on_types = [c for c in changes if "elements_affected" in c]
     changes = [c for c in changes if "elements_affected" not in c]
     kept = sum(not a.is_a("IfcTypeObject") for a, _ in pairs)
+    changes.sort(key=lambda c: c["changes"][0]["what"] not in ("shape", "opening", "position", "orientation"))
+    by_class = collections.defaultdict(collections.Counter)
+    for c in changes:
+        by_class[c["class"]].update({x["what"].split(".")[0] for x in c["changes"]})
     what = collections.Counter(x["what"] for c in changes + on_types for x in c["changes"])
     kinds = collections.Counter()
     for fact, count in what.items():
@@ -553,10 +603,12 @@ def compare(old_path, new_path, geometry=True):
         "added": len(fresh), "deleted": len(gone), "changed": len(changes), "unchanged": kept - len(changes),
         "added_by_class": dict(collections.Counter(i.is_a() for i in fresh).most_common()),
         "deleted_by_class": dict(collections.Counter(i.is_a() for i in gone).most_common()),
+        "changed_by_class": {name: dict(kinds.most_common()) for name, kinds in sorted(by_class.items())},
         "types": {"added": len(new_types), "deleted": len(old_types), "changed": len(on_types)},
         "changes_by_kind": dict(kinds.most_common()), "most_changed": dict(what.most_common(12)),
         "warnings": warnings,
-        "not_compared": [*([] if geometry else ["shapes and openings"]), "grids, alignments and annotations",
+        "not_compared": [*([] if geometry else ["shapes and openings"]), "the project itself",
+                         "data of groups, zones and systems", "grids, alignments and annotations",
                          "port connections", "schedules and costs", "colours and layers", "documents",
                          "properties of materials", "linings and panels of doors and windows"],
         "added_items": [brief(i) for i in fresh], "deleted_items": [brief(i) for i in gone],
@@ -599,7 +651,7 @@ if __name__ == "__main__":
     parser.add_argument("new")
     parser.add_argument("--out", type=results, help="write every change to this JSON file")
     parser.add_argument("--no-geometry", action="store_true", help="faster; misses changed shapes and openings")
-    parser.add_argument("--limit", type=int, default=10, help="how many of each kind to print")
+    parser.add_argument("--limit", type=int, default=10, help="how many elements to print, each with up to 5 changes")
     args = parser.parse_args()
     answer = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="replace")
     os.dup2(2, 1)  # IfcOpenShell 0.9.0 prints notes about some shapes, which must not end up in the answer
@@ -609,4 +661,7 @@ if __name__ == "__main__":
             json.dump(report, f, indent=1, default=str, ensure_ascii=False)
     for key in ("added_items", "deleted_items", "changed_items", "changed_types", "added_types", "deleted_types"):
         report[key] = report[key][: args.limit]
+        for item in report[key]:
+            if len(changes := item.get("changes", ())) > 5:
+                item.update(changes=changes[:5], changes_not_shown=len(changes) - 5)
     print(json.dumps(report, indent=1, default=str, ensure_ascii=False), file=answer, flush=True)

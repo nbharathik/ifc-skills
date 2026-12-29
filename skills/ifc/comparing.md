@@ -12,18 +12,19 @@ python <skill folder>/scripts/compare.py old.ifc new.ifc --out .ifc-skills/chang
 It matches elements by GlobalId, then by Tag, then by class, name and place, and
 compares attributes, properties, quantities, types, materials, storeys, groups,
 classifications and real shapes with their openings cut. Lengths, areas, volumes and
-masses are converted to SI units first. `--no-geometry` is faster but misses changed
-shapes and openings.
+masses are converted to SI units first. Two large models can take minutes.
+`--no-geometry` is faster but misses changed shapes and openings.
 
 **Read the report in this order:**
 
-1. `warnings`. They change what the numbers mean. If the files cannot be matched,
-   say so and compare totals per class; do not report "everything deleted and
-   added" as a design change.
+1. `warnings`. They change what the numbers mean, or name what an edit left behind. If
+   the files cannot be matched, say so and compare totals per class; do not report
+   "everything deleted and added" as a design change.
 2. `matched_by`. Mostly `Tag` or `place` means the exporter writes new GlobalIds
    on every export.
-3. `added`, `deleted`, and `changes_by_kind`: shape, opening, position, storey,
-   type, material, property.
+3. `added`, `deleted`, and `changed_by_class`, which counts for each class what changed:
+   shape, opening, position, storey, type, material, property, and `in opening of` when a
+   door or window has lost its wall.
 4. `most_changed`. One fact that changed on hundreds of elements is almost always
    an export setting. Give it one sentence, not hundreds of rows.
 5. `types`. A change on a type or a storey is counted once, there, and not again on

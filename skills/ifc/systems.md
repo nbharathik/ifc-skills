@@ -43,7 +43,9 @@ Functions in `ifcopenshell.util.system`: `get_system_elements(system)`,
 - System names carry project conventions ("ZUL", "AHU-2"). Ask what they mean
   instead of translating them.
 - Sizes are often in vendor property sets, as text such as "200x100". Say which
-  property you read.
+  property you read. A plain number can be in another unit than the file: a Revit file in
+  metres gives a 25 mm pipe the `Diameter` 0.082, in feet. Compare it with `Size` or the
+  shape.
 
 **Changing systems** is an edit (`editing.md`). `ifcopenshell.api.system` has
 `add_system` (use `ifc_class="IfcDistributionSystem"`, or `IfcSystem` in IFC2X3),

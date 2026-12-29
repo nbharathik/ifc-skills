@@ -17,7 +17,7 @@ python -m pytest tests
 | `test_names.py` | every class, property, function and argument in the guides exists |
 | `test_guides.py` | the code in the guides runs as printed and gives the right result |
 | `test_facts_*.py` | what the guides say about IfcOpenShell is true |
-| `test_compare_takeoff.py`, `test_other_programs.py` | the programs give known answers and find planted mistakes |
+| `test_compare_takeoff.py`, `test_clash.py`, `test_other_programs.py` | the programs give known answers and find planted mistakes |
 | `test_evals.py` | the questions in `evals/` have true answers and fair graders |
 | `test_real_models.py` | the programs survive files from real software; see the top of the file |
 

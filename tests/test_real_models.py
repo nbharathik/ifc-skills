@@ -66,6 +66,25 @@ def test_takeoff(path):
         assert len(rows) == report["elements"] and sum(g["count"] for g in report["groups"]) == len(rows)
 
 
+def test_clash(path):
+    """Two ways to look at it: what shares space with something, by the program, also touches it or lies inside it, by
+    the functions of the library."""
+    tool, model = program("ifc", "clash"), ifcopenshell.open(path)
+    query = "IfcWall, IfcSlab, IfcFlowSegment"
+    shapes = list(tool.world_shapes(model, tool.selector.filter_elements(model, query)).values())
+    if not shapes:
+        pytest.skip("nothing to check")
+    rows, _ = quiet(tool.clash, path, query, path, query)
+    pair = lambda a, b: frozenset((a, b))
+    near = {pair(a.element.GlobalId, b.element.GlobalId)
+            for a, b, _ in tool.closer_than(0.0001, [model, model], [shapes, shapes])}
+    by_guid = {shape.element.GlobalId: shape for shape in shapes}
+    for row in (row for row in rows if row["result"] == "clash"):
+        a, b = by_guid[row["a"]], by_guid[row["b"]]
+        inside = any((s.low > t.low - 0.001).all() and (s.high < t.high + 0.001).all() for s, t in ((a, b), (b, a)))
+        assert inside or pair(row["a"], row["b"]) in near, row
+
+
 def test_anonymise(path):
     report = program("ifc-anonymise", "anonymise").clean(path, str(TEMP / "anonymous.ifc"))
     assert report["still_present"] == {} and report["before"] == report["after"]

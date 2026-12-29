@@ -297,7 +297,7 @@ number still comes from the file.
 | `by_type` | a list in 0.8 and a tuple in 0.9; join results with `[*a, *b]` |
 | Nested quantities | `get_psets(el, verbose=True)` stops with a `KeyError` on them; use the plain call |
 | `SchemaError` on opening | no version reads release candidates such as IFC4X3_RC2. 0.9 also refuses IFC4X1, IFC4X2 and an IFC4X3 that is not IFC4X3_ADD2; 0.8.5 reads those. Otherwise ask for an IFC4 or IFC4X3_ADD2 export |
-| `Instance #… not found`, or numbers that make no sense | on 0.9, elements stop working when their model is gone; keep `model = ifcopenshell.open(path)` in a variable as long as you use its elements, also in helper functions |
+| `Instance #… not found`, a crash, or numbers that make no sense | on 0.9, elements stop working when their model is gone; keep `model = ifcopenshell.open(path)` in a variable as long as you use its elements, also in helper functions |
 | Python ends without a message (exit code 139) | on 0.8, the file was cut off, or the script used an entity that was already deleted, often together with its parent |
 
 ## Looking up IFC names

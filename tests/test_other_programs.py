@@ -920,7 +920,8 @@ def cleaned(name, texts, people=(), prepare=None, **options):
     report = program("ifc-anonymise", "anonymise").clean(
         save(model, f"{name}.ifc"), str(TEMP / f"{name}-clean.ifc"), **options
     )
-    after = element_util.get_pset(ifcopenshell.open(report["written"]).by_type("IfcWall")[0], "Notes")
+    result = ifcopenshell.open(report["written"])  # in a variable, because 0.9 needs it as long as its elements
+    after = element_util.get_pset(result.by_type("IfcWall")[0], "Notes")
     return [after[f"Text {i}"] for i in range(len(texts))], report
 
 
@@ -1002,16 +1003,16 @@ def test_anonymise_can_keep_groups_and_change_ids():
     wall.Tag = as_uuid(wall).upper()  # ArchiCAD writes it like this, Revit writes two ids into the name of a connection
     source = save(model, "ids.ifc")
     report = run(source, str(TEMP / "new-ids.ifc"), new_ids=True)
-    ids = lambda path: {r.GlobalId for r in ifcopenshell.open(path).by_type("IfcRoot")}
-    assert not ids(source) & ids(report["written"])
-    model = ifcopenshell.open(report["written"])
+    ids = lambda model: {r.GlobalId for r in model.by_type("IfcRoot")}
+    before, model = ifcopenshell.open(source), ifcopenshell.open(report["written"])
+    assert not ids(before) & ids(model)
     wall = model.by_type("IfcWall")[0]
     notes = element_util.get_pset(wall, "Notes")
     assert notes["IfcGUID"] == wall.GlobalId, "some programs write the id a second time"
     assert notes["Both"] == f"{wall.GlobalId}|{model.by_type('IfcWall')[1].GlobalId}"
     assert wall.Tag == as_uuid(wall).upper()
     assert report["still_present"] == {}
-    assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(source)
+    assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(before)
 
 
 def test_anonymise_on_the_command_line():

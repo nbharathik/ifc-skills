@@ -150,7 +150,8 @@ def open_model(path):
     HERE.mkdir(exist_ok=True)
     if not (HERE / ".gitignore").exists():
         (HERE / ".gitignore").write_text("*\n", encoding="utf-8")
-    detach = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+    # On Windows with a hidden console. Without one, each program that a script starts would open a window of its own.
+    detach = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
               if os.name == "nt" else {"start_new_session": True})
     with open(LOG, "w", encoding="utf-8") as log:
         proc = subprocess.Popen([sys.executable, __file__, "serve", path],

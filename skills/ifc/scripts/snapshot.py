@@ -58,13 +58,7 @@ SKIP = ("IfcOpeningElement", "IfcSpace", "IfcVirtualElement", "IfcGrid", "IfcAnn
 def colour(element, marked):
     if marked:
         return RED if element.GlobalId in marked else PALE
-    for name, rgb in COLOURS.items():
-        try:
-            if element.is_a(name):
-                return rgb
-        except RuntimeError:  # a class this schema does not have
-            pass
-    return (224, 160, 96)
+    return next((rgb for name, rgb in COLOURS.items() if element.is_a(name)), (224, 160, 96))
 
 
 def own_colours(geometry, fallback):
@@ -139,11 +133,19 @@ def shapes(model, elements, settings):
             default += [element for element in fast if element.id() not in drawn]
 
 
+def with_parts(elements):
+    """A stair, a curtain wall or a roof often has no shape of its own. Only its parts have one."""
+    found = list(elements)
+    for element in found:  # the list grows meanwhile: parts can have parts
+        found += element_util.get_parts(element)
+    return found
+
+
 def triangles(model, elements, marked, colours_from="class"):
-    """World-space triangles in metres, one colour and one element number per triangle."""
+    """World-space triangles in metres, one colour and one element number per triangle, and the GlobalIds."""
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
-    corners, colours, owners, drawn = [], [], [], set()
+    corners, colours, owners, drawn = [], [], [], []
     for shape in shapes(model, elements, settings):
         geometry = shape.geometry
         faces = np.array(geometry.faces, dtype=int).reshape(-1, 3)
@@ -156,7 +158,7 @@ def triangles(model, elements, marked, colours_from="class"):
             else:
                 colours.append(np.tile(rgb, (len(faces), 1)))
             owners.append(np.full(len(faces), len(owners)))
-            drawn.add(shape.guid)
+            drawn.append(shape.guid)
     if not corners:
         raise SystemExit("Nothing to draw: no element in this selection has geometry.")
     return np.concatenate(corners), np.concatenate(colours).astype(float), np.concatenate(owners), drawn
@@ -174,18 +176,18 @@ def camera(view):
     return np.array([right, np.cross(towards, right), towards])  # rows: right, up, towards the camera
 
 
-def rasterise(points, height_of, limit, width, height):
-    """Z-buffer. Returns the triangle seen at each pixel, or -1, and how near it is.
+def fill(points, height_of, limit, width, height):
+    """What each triangle covers, as far as it is not higher than the limit: pixels, how near, and which triangle.
 
     For every row of pixels that a triangle crosses it fills the stretch that lies inside. So long thin
     triangles, such as those of reinforcing bars, cost no more than the few pixels they cover."""
-    depth, seen = np.full(width * height, -np.inf), np.full(width * height, -1)
     edge1, edge2 = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
     area = edge1[:, 0] * edge2[:, 1] - edge1[:, 1] * edge2[:, 0]
     top = np.maximum(np.floor(points[:, :, 1].min(1)).astype(int), 0)
     rows = np.minimum(np.ceil(points[:, :, 1].max(1)).astype(int), height - 1) - top + 1
     order = np.argsort(-points[:, :, 2].max(1).round(6), kind="stable")  # the nearest first: they hide most others
-    order = order[(np.abs(area) > 1e-9)[order] & (rows > 0)[order]]
+    needed = (np.abs(area) > 1e-9) & (rows > 0) & (limit is None or height_of.min(1) <= limit)
+    order = order[needed[order]]
     portion = np.cumsum(np.abs(area[order]) / 2 + 4 * rows[order]) // AT_ONCE
     for t in np.split(order, np.flatnonzero(np.diff(portion)) + 1) if len(order) else ():
         row = np.repeat(np.arange(len(t)), rows[t])
@@ -215,11 +217,38 @@ def rasterise(points, height_of, limit, width, height):
         stretch = np.repeat(np.arange(len(row)), count)
         step = np.arange(len(stretch)) - (np.cumsum(count) - count)[stretch]
         near = np.round((near + first * growth)[stretch] + step * growth[stretch], 6)
-        pixel = (y * width + first.astype(int))[stretch] + step
+        yield (y * width + first.astype(int))[stretch] + step, near, t[row[stretch]]
+
+
+def rasterise(points, height_of, limit, width, height):
+    """Z-buffer. Returns the triangle seen at each pixel, or -1, and how near it is."""
+    depth, seen = np.full(width * height, -np.inf), np.full(width * height, -1)
+    for pixel, near, triangle in fill(points, height_of, limit, width, height):
         closer = np.flatnonzero(near > depth[pixel])[::-1]  # of two surfaces in the same place the first one stays
         closer = closer[np.argsort(near[closer], kind="stable")]  # the nearest last, because the last one is kept
-        depth[pixel[closer]], seen[pixel[closer]] = near[closer], t[row[stretch[closer]]]
+        depth[pixel[closer]], seen[pixel[closer]] = near[closer], triangle[closer]
     return seen.reshape(height, width), depth.reshape(height, width)
+
+
+def cut_through(points, height_of, limit, owners, width, height):
+    """For each element that the cut goes through: one of its triangles, a part of the picture, and the pixels in it
+    where the cut lies inside the solid. There, a line to the camera leaves the solid once more than it enters it.
+    The whole line must do both equally often. Otherwise the surface is not closed and has no inside."""
+    edge1, edge2 = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
+    side = np.sign(edge1[:, 0] * edge2[:, 1] - edge1[:, 1] * edge2[:, 0])
+    limit += 1e-6  # a solid that ends at the cut is not cut
+    for owner in np.intersect1d(owners[height_of.min(1) < limit], owners[height_of.max(1) > limit]):
+        own = slice(*np.searchsorted(owners, (owner, owner + 1)))
+        flat = points[own][:, :, :2].reshape(-1, 2)
+        left, top = np.clip(flat.min(0), 0, (width, height)).astype(int)
+        right, bottom = np.clip(flat.max(0) + 1, 0, (width, height)).astype(int)
+        shape = max(bottom - top, 0), max(right - left, 0)
+        moved = points[own] - (left + 0.0123, top + 0.0321, 0)  # no edge exactly on a pixel, which would count twice
+        whole, above = np.zeros((2, shape[0] * shape[1]))
+        for times, heights, highest in ((whole, None, None), (above, -height_of[own], -limit)):
+            for pixel, _, triangle in fill(moved, heights, highest, *shape[::-1]):
+                times += np.bincount(pixel, side[own][triangle], len(times))
+        yield own.start, np.s_[top:bottom, left:right], ((whole == 0) & (above != 0)).reshape(shape)
 
 
 def write_png(path, image):
@@ -249,24 +278,27 @@ def draw(
     else:
         elements = [*model.by_type("IfcElement"), *(model.by_type("IfcSpatialStructureElement") if only else ())]
 
-    def wanted(e):
-        if not getattr(e, "Representation", None):
-            return False
-        if only:
-            return any(e.is_a(c) for c in only)
-        return not any(e.is_a(c) for c in (*SKIP, *hide))
+    def chosen(classes):
+        return set(with_parts(e for e in elements if any(e.is_a(c) for c in classes)))
 
-    basis, elements = camera(view), [e for e in elements if wanted(e)]
-    corners, colours, owners, drawn = triangles(model, elements, set(marked), colours_from)
-    if cut is not None:
-        below = corners[:, :, 2].min(1) <= base + cut
-        corners, colours, owners = corners[below], colours[below], owners[below]
-        if not len(corners):
-            raise SystemExit("Nothing lies below that cut.")
+    try:
+        for name in (*only, *hide):
+            ifcopenshell.ifcopenshell_wrapper.schema_by_name(model.schema_identifier).declaration_by_name(name)
+        marked = {e.GlobalId for e in with_parts(model.by_guid(guid) for guid in marked)}
+    except RuntimeError as error:  # no such class, or no such GlobalId
+        raise SystemExit(error) from None
+    keep = chosen(only) if only else set(elements) - chosen((*SKIP, *hide))
+    elements = [e for e in elements if e in keep and getattr(e, "Representation", None)]
+    basis = camera(view)
+    corners, colours, owners, drawn = triangles(model, elements, marked, colours_from)
+    heights, limit = corners[:, :, 2], None if cut is None else base + cut
+    below = np.full(len(corners), True) if cut is None else heights.min(1) <= limit
+    if not below.any():
+        raise SystemExit("Nothing lies below that cut.")
 
     seen_from = corners @ basis.T
     width, height = size[0] * 2, size[1] * 2  # twice the size, averaged down for smooth edges
-    low, high = seen_from.reshape(-1, 3).min(0), seen_from.reshape(-1, 3).max(0)
+    low, high = seen_from[below].reshape(-1, 3).min(0), seen_from[below].reshape(-1, 3).max(0)
     scale = 0.92 * min(width / max(high[0] - low[0], 1e-6), height / max(high[1] - low[1], 1e-6))
     middle = (low + high) / 2
     points = np.empty_like(seen_from)
@@ -275,19 +307,18 @@ def draw(
     points[:, :, 2] = seen_from[:, :, 2]
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
-    inner = normal @ basis[2] < -1e-6  # seen from behind: we are looking into a solid that was cut open
-    if cut is not None:
-        points[inner, :, 2] += 0.002  # win against a surface touching it from outside
-    seen, depth = rasterise(points, corners[:, :, 2], None if cut is None else base + cut, width, height)
+    seen, depth = rasterise(points, heights, limit, width, height)
+    dark = np.zeros_like(seen, dtype=bool)
+    if cut is not None and basis[2, 2] > 0:  # inside a solid nothing else is seen, such as the floor it stands in
+        for triangle, part, opened in cut_through(points, heights, limit, owners, width, height):
+            seen[part][opened], depth[part][opened], dark[part][opened] = triangle, limit, True
 
     light = np.array([0.35, 0.45, 0.82]) @ basis
     shade = 0.62 + 0.38 * np.abs(normal @ (light / np.linalg.norm(light)))
     image = np.full((height, width, 3), 255.0)
     hit = seen >= 0
-    painted = colours * shade[:, None]
-    if cut is not None:
-        painted[inner] = colours[inner] * 0.3  # cut solids are filled dark, as in a drawn plan
-    image[hit] = painted[seen[hit]]
+    image[hit] = (colours * shade[:, None])[seen[hit]]
+    image[dark] = colours[seen[dark]] * 0.3  # as in a drawn plan
 
     # Outlines where the element or the direction of the surface changes, and where it steps.
     key = np.where(hit, owners[seen], -1)
@@ -302,17 +333,18 @@ def draw(
     image = image.reshape(size[1], 2, size[0], 2, 3).mean((1, 3))
     write_png(path, np.clip(image, 0, 255).astype(np.uint8))
 
-    extent = corners.reshape(-1, 3)
-    missing = [e.GlobalId for e in elements if e.GlobalId not in drawn]
+    extent = corners[below].reshape(-1, 3)
+    missing = sorted({e.GlobalId for e in elements} - set(drawn))
+    visible = np.unique(owners[np.unique(seen[hit])])
     return {
         "picture": path,
         "view": view,
-        "drawn": len(drawn),
+        "drawn": len(np.unique(owners[below])),
         "no_shape": len(missing),
         "no_shape_sample": missing[:10],
         "size_m": [round(float(v), 2) for v in extent.max(0) - extent.min(0)],
         "lowest_point_m": round(float(extent[:, 2].min()), 2),
-        "marked_drawn": len(set(marked) & drawn) if marked else None,
+        "marked_visible": len(marked & {drawn[n] for n in visible}) if marked else None,
     }
 
 
@@ -342,10 +374,12 @@ if __name__ == "__main__":
     parser.add_argument("--colours", choices=("class", "model"), default="class")
     parser.add_argument("--size", default="1200x900")
     args = parser.parse_args()
+    answer = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="replace")
+    os.dup2(2, 1)  # IfcOpenShell 0.9.0 prints notes about some shapes, which must not end up in the answer
     split = lambda text: tuple(x.strip() for x in text.split(",") if x.strip())
     result = draw(
         ifcopenshell.open(args.model), args.picture, args.view, args.storey, args.cut,
         split(args.only), split(args.hide), split(args.mark), tuple(int(x) for x in args.size.split("x")),
         args.colours,
     )
-    print(json.dumps(result))
+    print(json.dumps(result), file=answer, flush=True)

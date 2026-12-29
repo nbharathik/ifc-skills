@@ -128,6 +128,13 @@ def box(x, y, z):
     return [[corners[i] for i in side] for side in sides]
 
 
+def prism(outline, depth):
+    """The sides of a body as polygons: an outline of (x, z), anticlockwise seen from the south, and its depth along y."""
+    front, back = ([(x, y, z) for x, z in outline] for y in (0, depth))
+    ends = list(zip(front, back))
+    return [front, back[::-1]] + [[q, p, r, s] for (p, r), (q, s) in zip(ends, ends[1:] + ends[:1])]
+
+
 def faces(b, polygons):
     """An IfcFace for every polygon. Everything is in metres."""
     entity = b.m.create_entity

@@ -8,13 +8,14 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import uuid
 import zlib
 
 import models
 import numpy as np
 import pytest
-from common import SCHEMAS, SKILLS, TEMP, build, house_file, named, program, quiet, save
+from common import SCHEMAS, SKILLS, TEMP, box, build, faces, house_file, named, prism, program, quiet, save
 
 import ifcopenshell
 import ifcopenshell.api
@@ -166,11 +167,95 @@ def test_snapshot_fills_exactly_the_pixels_inside_each_triangle(limit, at_once, 
     assert np.allclose(depth.ravel(), nearest, atol=1e-5)
 
 
+def dark(image):
+    """How much of the picture is as dark as a solid that was cut through."""
+    return float((image.max(2) < 90).mean())
+
+
 def test_snapshot_cuts_a_floor_plan():
     whole, _ = picture("--view", "top")
     plan, _ = picture("--view", "top", "--storey", "Ground Floor", "--cut", "1.2")
-    dark = lambda image: float((image.max(2) < 90).mean())
     assert dark(plan) > dark(whole) + 0.02, "cut walls are drawn dark"
+
+
+def scene(*things, schema="IFC4"):
+    """A 10 x 8 m floor with things on it. Each is a class, a name, x, y, z and its size, or its faces."""
+    b = models.Builder(schema)
+    storey = b.make("IfcBuildingStorey", "Level", at=models.matrix())
+    api.aggregate.assign_object(b.m, products=[storey], relating_object=b.project)
+    b.box(b.make("IfcSlab", "Floor", storey, models.matrix(0, 0, -0.3)), 10, 8, 0.3)
+    for ifc_class, name, x, y, z, *size in things:
+        element = b.make(ifc_class, name, storey, models.matrix(x, y, z))
+        if len(size) == 3:
+            b.box(element, *size)
+        else:
+            body = b.m.create_entity("IfcFacetedBrep", b.m.create_entity("IfcClosedShell", faces(b, size[0])))
+            b.shape(element, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "Brep", [body]))
+    b.done()
+    return b
+
+
+PLAN = ("--storey", "Level", "--cut", "1.2", "--view", "top")
+
+
+def cut_area(view, *things):
+    """How many square metres of the picture show a solid that was cut through, and how many elements are drawn."""
+    image, report = picture(*PLAN, "--view", view, model=save(scene(*things).m, "plan.ifc"))
+    metre = 0.92 * (450 / 8 if view == "top" else 600 / 10)  # in pixels
+    return dark(image) * image[:, :, 0].size / metre**2, report["drawn"]
+
+
+@pytest.mark.parametrize("base", [0.0, -0.05, -0.2])
+def test_snapshot_shows_a_wall_that_starts_inside_the_floor(base):
+    """In public Revit files the partitions stand on the raw floor, a few cm below the finished one."""
+    wall = ("IfcWall", "Wall", 2, 4, base, 5, 0.3)
+    assert cut_area("top", (*wall, 3)) == (pytest.approx(1.5, abs=0.12), 2)
+    outlines, drawn = cut_area("270,45", (*wall, 1))
+    assert cut_area("270,45", (*wall, 3)) == (pytest.approx(outlines + 1.5 * 0.5**0.5, abs=0.12), drawn)
+
+
+INSIDE_OUT = {size: [side[::-1] for side in box(*size)] for size in ((2, 1, 0.5), (2, 1, 3))}
+GATE = prism([(0, 0), (1, 0), (1, 2), (3, 2), (3, 0), (4, 0), (4, 3), (0, 3)], 1)
+CROWN = [(0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]
+TREE = [[p, q, (1, 1, 3)] for p, q in zip(CROWN, CROWN[1:] + CROWN[:1])] + [box(0.2, 0.2, 0.1)[1]]
+
+
+@pytest.mark.parametrize("polygons, area", [(INSIDE_OUT[2, 1, 0.5], 0), (INSIDE_OUT[2, 1, 3], 2), (GATE, 2), (TREE, 0)],
+                         ids=["low and inside out", "high and inside out", "open below", "no underside"])
+def test_snapshot_paints_only_what_is_cut_through(polygons, area):
+    """Beds and walls in public files are drawn inside out, and trees are surfaces that are not closed."""
+    assert cut_area("top", ("IfcBuildingElementProxy", "Thing", 3, 3, 0, polygons))[0] == pytest.approx(area, abs=0.25)
+
+
+def test_snapshot_says_what_it_shows():
+    """Not what it would show without the cut, or if nothing stood in front."""
+    b = scene(("IfcWall", "Low", 2, 4, 0, 5, 0.3, 1), ("IfcSlab", "Lid", 1, 3, 1, 7, 3, 0.1),
+              ("IfcWall", "High", 2, 1, 2, 5, 0.3, 1))
+    path, guids = save(b.m, "hidden.ifc"), {e.Name: e.GlobalId for e in b.m.by_type("IfcElement")}
+    assert picture(*PLAN, model=path)[1]["drawn"] == 3
+    top, south = ("--view", "top"), ("--view", "south")
+    for name, options, visible in (("Low", top, 0), ("Low", south, 1), ("High", top, 1), ("High", PLAN, 0)):
+        image, report = picture(*options, "--mark", guids[name], model=path)
+        red = (image[:, :, 0].astype(int) - image[:, :, 1] > 60).any()
+        assert (report["marked_visible"], red) == (visible, bool(visible)), (name, options)
+    for option, unknown in (("--mark", "2O2Fr$t4X7Zf8NOew3FKau"), ("--only", "IfcWal"), ("--hide", "IfcRof")):
+        refused = command(SKILLS / "ifc/scripts/snapshot.py", path, TEMP / "x.png", option, unknown)
+        assert refused.returncode != 0 and unknown in refused.stderr
+
+
+def test_snapshot_finds_the_parts_of_a_stair():
+    """Stairs, curtain walls and roofs often have no shape of their own."""
+    b = scene(("IfcStairFlight", "Flight", 2, 2, 0, 1, 3, 2), ("IfcRailing", "Rail", 3, 2, 0, 0.1, 3, 1))
+    stair, landing = b.make("IfcStair", "Stair"), b.make("IfcSlab", "Landing group")
+    storey = b.m.by_type("IfcBuildingStorey")[0]
+    api.spatial.assign_container(b.m, products=[stair], relating_structure=storey)
+    api.aggregate.assign_object(b.m, products=[landing], relating_object=stair)
+    api.aggregate.assign_object(b.m, products=[named(b.m, "Flight")], relating_object=stair)
+    api.aggregate.assign_object(b.m, products=[named(b.m, "Rail")], relating_object=landing)
+    path = save(b.m, "stair.ifc")
+    assert picture("--only", "IfcStair", model=path)[1]["drawn"] == 2
+    assert picture("--hide", "IfcStair", model=path)[1]["drawn"] == 1
+    assert picture("--mark", stair.GlobalId, model=path)[1]["marked_visible"] == 2
 
 
 # ---- ifc/scripts/ifcs.py (fast mode) -------------------------------------------------------------
@@ -228,6 +313,96 @@ def test_fast_mode_answers_from_the_file_after_an_edit_that(fast_mode, ending, e
     assert done.returncode == exit_code and message in done.stderr and bool(done.stderr) == bool(message)
     answer = run(code="print(sum(wall.Description == 'edited' for wall in model.by_type('IfcWall')))")
     assert answer.stdout.strip() == str(edited)
+
+
+def test_fast_mode_runs_a_script_like_python_does(fast_mode):
+    """Most scripts end with a main(), import a helper that may be corrected later, and may change the folder."""
+    run, folder = fast_mode
+    code = """
+import os, sys, helper
+def main():
+    with open("result.txt", "w") as f:
+        f.write(helper.ANSWER)
+    os.chdir(".ifc-skills")
+    print(os.path.relpath(__file__), len(model.by_type("IfcWall")))
+    sys.exit(0)
+if __name__ == "__main__":
+    main()"""
+    for answer in ("first", "corrected"):
+        (folder / ".ifc-skills/helper.py").write_text(f"ANSWER = {answer!r}")
+        done = run(code=code)
+        assert (done.returncode, done.stdout, done.stderr) == (0, "script.py 9\n", "")
+        assert (folder / "result.txt").read_text() == answer
+    done = run(code="import sys; print('looking'); sys.exit('there is no such wall')")
+    assert done.returncode == 1 and done.stdout == "looking\n" and "there is no such wall" in done.stderr
+
+
+def test_fast_mode_never_answers_from_another_model_than_asked(fast_mode):
+    run, folder = fast_mode
+    run(code="print(IFC_PATH)")
+    done = run("exec", ".ifc-skills/script.py", "other.ifc")
+    assert done.returncode == 1 and "gets the model that is open" in done.stdout
+    text = (folder / "model.ifc").read_bytes()
+    (folder / "cut.ifc").write_bytes(text[:-1000])
+    done = run("open", "cut.ifc")
+    assert done.returncode == 1 and "was cut off" in done.stdout
+
+
+def test_fast_mode_holds_one_of_two_models_opened_at_the_same_time(fast_mode):
+    run, folder = fast_mode
+    command, opened = [sys.executable, ".ifc-skills/ifcs.py", "open"], {}
+    for name in ("a.ifc", "b.ifc"):
+        shutil.copy(folder / "model.ifc", folder / name)
+    both = [subprocess.Popen([*command, name], cwd=folder, stdout=subprocess.PIPE) for name in ("a.ifc", "b.ifc")]
+    for name, process in zip(("a.ifc", "b.ifc"), both):
+        opened[name] = json.loads(process.communicate(timeout=60)[0])["ok"]
+    assert opened[os.path.basename(run(code="print(IFC_PATH)").stdout.strip())]
+
+
+def test_fast_mode_ignores_other_programs(fast_mode):
+    run, folder = fast_mode
+    first = open_session(folder)
+    with socket.create_connection(("127.0.0.1", first["port"])) as silent:
+        with socket.create_connection(("127.0.0.1", first["port"])) as browser:
+            browser.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        assert run(code="print('here')").stdout == "here\n" and open_session(folder) == first
+        assert silent
+
+
+def test_fast_mode_lets_a_second_script_wait(fast_mode):
+    """An agent often runs two at the same time. That must not load the model into a second server."""
+    run, folder = fast_mode
+    first = open_session(folder)
+    (folder / ".ifc-skills/slow.py").write_text("import time; time.sleep(11); print('slow')")
+    slow = subprocess.Popen(
+        [sys.executable, ".ifc-skills/ifcs.py", "exec", ".ifc-skills/slow.py"], cwd=folder, stdout=subprocess.PIPE)
+    time.sleep(0.5)
+    assert run(code="print('fast')").stdout == "fast\n" and open_session(folder) == first
+    assert slow.communicate(timeout=30)[0].split() == [b"slow"]
+
+
+def test_fast_mode_ends_a_script_whose_command_was_stopped(fast_mode):
+    run, folder = fast_mode
+    beat = folder / "beat.txt"
+    (folder / ".ifc-skills/endless.py").write_text(
+        "import time\nwhile True:\n    print('x', file=open('beat.txt', 'a'), end='')\n    time.sleep(0.05)")
+    command = subprocess.Popen([sys.executable, ".ifc-skills/ifcs.py", "exec", ".ifc-skills/endless.py"], cwd=folder)
+    while not beat.exists():
+        time.sleep(0.05)
+    command.kill()
+    command.wait()
+    time.sleep(1)
+    size = beat.stat().st_size
+    time.sleep(0.5)
+    assert beat.stat().st_size == size
+    assert run(code="print(len(model.by_type('IfcWall')))").stdout == "9\n"
+
+
+def test_fast_mode_says_when_python_ended(fast_mode):
+    run, _ = fast_mode
+    done = run(code="import os; os._exit(139)")
+    assert done.returncode == 1 and "Python ended without a message" in done.stderr
+    assert run(code="print(len(model.by_type('IfcWall')))").stdout == "9\n"
 
 
 def test_fast_mode_runs_code_only_for_its_own_user(fast_mode):

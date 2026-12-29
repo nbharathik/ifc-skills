@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from common import (
     LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, cut_cabinets, drawn, faces, house_file, make_odd,
-    named, program, quiet, rectangle, save,
+    named, prism, program, quiet, rectangle, save,
 )
 
 import ifcopenshell
@@ -460,12 +460,8 @@ def test_takeoff_measures_the_floor_of_rooms(schema, unit):
     """One room lies askew, one has a sloping ceiling, and the faces of one point inwards, as in public Revit files:
     for that one, IfcOpenShell's own function for the footprint gives 0. A stored area in mm2 is flagged."""
     b = bench(schema, unit)
-    tent = [(0, 0), (4, 0), (4, 1), (0, 3)]
-    sides = [[(x, y, z) for x, z in tent[::turn]] for y, turn in ((0, 1), (5, -1))]
-    around = [[(*p, 0), (*q, 0)] for p, q in zip(tent, tent[1:] + tent[:1])]
-    sides += [[(p[0], 5, p[1]), (q[0], 5, q[1]), (q[0], 0, q[1]), (p[0], 0, p[1])] for p, q in around]
-    for name, degrees, polygons in (("Askew", 30, box(4, 5, 3)), ("Attic", 0, sides), ("Inwards", 0, box(4, 5, 3))):
-        polygons = [polygon[::-1] for polygon in polygons] if name == "Inwards" else polygons
+    attic, inwards = prism([(0, 0), (4, 0), (4, 1), (0, 3)], 5), [side[::-1] for side in box(4, 5, 3)]
+    for name, degrees, polygons in (("Askew", 30, box(4, 5, 3)), ("Attic", 0, attic), ("Inwards", 0, inwards)):
         room = b.make("IfcSpace", name, at=models.matrix(7, 7, 0, degrees))
         api.aggregate.assign_object(b.m, products=[room], relating_object=b.storey)
         body = b.m.create_entity("IfcFacetedBrep", b.m.create_entity("IfcClosedShell", faces(b, polygons)))

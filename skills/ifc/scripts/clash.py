@@ -181,6 +181,18 @@ def crossings(triangles, points):
     return line[closed[line]], height[closed[line]], way[closed[line]], is_open
 
 
+def widths(a, b, angle, points):
+    """How wide the space that two shapes share is around each of these points: first along x, then along y."""
+    for order in ([1, 2, 0], [2, 0, 1]):
+        at, low, high = points[:, order], np.full(len(points), -np.inf), np.full(len(points), np.inf)
+        for s in (a, b):
+            line, z, *_ = crossings(s.turned(angle)[:, :, order], at[:, :2])
+            away = z - at[line, 2]
+            np.maximum.at(low, line[away < 0], away[away < 0])
+            np.minimum.at(high, line[away > 0], away[away > 0])
+        yield high - low
+
+
 def shared(a, b, tolerance=0.01):
     """The space that two shapes share, if they do more than touch: cubic metres, its sides along one of the two, and a
     point in it. The volume is None if an open surface hides the answer.
@@ -197,7 +209,9 @@ def shared(a, b, tolerance=0.01):
             return 0.0, None, None
         views.append((np.prod(high - low), angle, low[:2], (high - low)[:2]))
     _, angle, low, sides = min(views, key=lambda view: view[0])  # where the box that both have in common is smallest
-    for lines in LINES[: int(max(500, np.prod(sides) / 0.1**2))], LINES:  # one for every 10 cm. If few hit, all of them
+    # One line for every 10 cm, and so many that some 40 hit the four sides of a duct of thin sheet. If few hit, all.
+    enough = max(500, np.prod(sides) / 0.1**2, 10 * sides.max() / max(min(a.thickness, b.thickness), 1e-4))
+    for lines in LINES[: int(enough)], LINES:
         points = low + sides * lines
         (line_a, z_a, way_a, open_a), (line_b, z_b, way_b, open_b) = (
             crossings(s.turned(angle), points) for s in (a, b))
@@ -217,6 +231,9 @@ def shared(a, b, tolerance=0.01):
     if spans.min() <= touch:
         return nothing
     middles = np.c_[where, foot + lengths / 2]
+    some = slice(None, None, len(middles) // 200 + 1)
+    if np.min([lengths[some], *widths(a, b, angle, middles[some])], axis=0).max() <= thin:
+        return nothing  # only slivers, such as those around a duct that is 1 mm larger than its opening
     point = middles[((middles - middles.mean(0)) ** 2).sum(1).argmin()] @ turn(angle).T
     return float(lengths.sum() * np.prod(sides) / len(points)), spans, point
 
@@ -269,8 +286,10 @@ def closer_than(clearance, files, groups):
     except TypeError:
         tree = ifcopenshell.geom.tree()
     elements = [[shape.element for shape in group] for group in groups]
+    settings = ifcopenshell.geom.settings()
+    settings.set("circle-segments", 64)  # with the default, a round pipe is up to some millimetres too thin
     for model, wanted in zip(files, elements):
-        for shape in shapes(model, wanted, ifcopenshell.geom.settings()):
+        for shape in shapes(model, wanted, settings):
             tree.add_element(shape)
     pairs = [*tree.clash_collision_many(*elements, allow_touching=True),
              *tree.clash_clearance_many(*elements, clearance=clearance, check_all=True)]
@@ -312,7 +331,7 @@ def clash(path_a, query_a, path_b, query_b, tolerance=0.01, clearance=0.0):
                         "from_xyz_m": corners[-1][0].round(1).tolist(), "to_xyz_m": corners[-1][1].round(1).tolist()}
     (low_a, high_a), (low_b, high_b) = corners
     gap = np.maximum(low_a - high_b, low_b - high_a).max()
-    if gap > 0:
+    if gap > 1:
         report["notes"].append(f"the two groups are {gap:.1f} m apart: do both files use the same origin?")
 
     found = {}  # every pair once: its row, or None if the two have nothing in common

@@ -27,7 +27,7 @@ selector syntax, and measures the space that two elements share.
   inside. Look at these pairs yourself.
 
 Do not use IfcOpenShell's own `clash_intersection_many` or `clash_collision_many`, nor
-IfcClash, which is built on them. The first missed 33 of 114 clashes between two public
+IfcClash, which is built on them. The first missed 31 of 112 clashes between two public
 models, and it can miss most of them when a model lies a kilometre from its origin. The
 second does not see what lies completely inside something else.
 
@@ -37,7 +37,7 @@ second does not see what lies completely inside something else.
    hanger and its pipe, insulation around the same pipe, a planned opening that is
    modelled as an element.
 2. Group by the element that has to give way, usually the wall or the slab. In those
-   two models 114 pairs were 44 walls with 104 ducts and fittings.
+   two models 112 pairs were 44 walls with 102 ducts and fittings.
 3. Give the tolerance, the classes checked and the number left out: "44 walls are
    pierced by ducts without an opening, checked with 1 cm tolerance; 6 door
    contacts ignored."

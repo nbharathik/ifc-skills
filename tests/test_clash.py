@@ -10,8 +10,10 @@ from common import SKILLS, bench, box, command, drawn, faces, house_file, named,
 from models import matrix
 
 import ifcopenshell
+import ifcopenshell.api.geometry
 import ifcopenshell.geom
 
+api = ifcopenshell.api
 PLACES = {
     "at the origin": matrix(), "turned, 2 km away": matrix(1000, 2000, 300, 30),
     "in map coordinates": matrix(3_500_000, 5_700_000, 0, 30),
@@ -86,6 +88,10 @@ def test_clash_and_thin_things():
     tilted = matrix(2, -0.4, 1)
     tilted[1:3, 1:3] = [[math.cos(0.5), -math.sin(0.5)], [math.sin(0.5), math.cos(0.5)]]
     b.box(b.make("IfcPlate", "Sheet of 5 mm", b.storey, tilted), 1, 1, 0.005)
+    sheets = [rectangle(0, y, 1, y + 0.0008) for y in (0, 0.5992)]
+    sheets += [rectangle(x, 0, x + 0.0008, 0.6) for x in (0, 0.9992)]
+    drawn(b, "IfcDuctSegment", "Duct of 0.8 mm sheet", *sheets, height=9, at=matrix(20, 20, -4))
+    b.box(b.make("IfcCovering", "Ceiling", b.storey, matrix(18, 18)), 5, 5, 0.2)
     around = [(-1, -1), (5, -1), (5, 1), (4, 1), (4, 0.005), (-1, 0.005)]
     drawn(b, "IfcSlab", "Slab around the end", around, height=0.2)
     b.done()
@@ -95,6 +101,8 @@ def test_clash_and_thin_things():
         "Pipe of 6 mm": ("clash", 0.006), "Sheet of 5 mm": ("clash", pytest.approx(0.115, abs=0.006))}
     assert found["Wall", "Sheet of 5 mm"]["shared_m3"] == 0.0011, "0.005 m by 0.2 m / cos(0.5)"
     assert ("Wall", "Slab around the end") in clash(path, "IfcWall", path, "IfcSlab", tolerance=0.004)[0]
+    (duct,) = clash(path, "IfcCovering", path, "IfcDuctSegment")[0].values()
+    assert duct["shared_m3"] == pytest.approx(3.2 * 0.0008 * 0.2, rel=0.1), "few of the lines hit so thin a duct"
 
 
 def test_clash_and_openings():
@@ -103,12 +111,13 @@ def test_clash_and_openings():
     b.opening(wall, matrix(1, -0.1, 1), 0.5, 0.4, 0.5)
     for name, x in (("Through the opening", 1.1), ("Half beside it", 1.35)):
         b.box(b.make("IfcDuctSegment", name, b.storey, matrix(x, -1, 1.1)), 0.3, 2, 0.3)
+    b.box(b.make("IfcDuctSegment", "2 mm larger than it", b.storey, matrix(0.998, -1, 0.998)), 0.504, 2, 0.504)
     b.done()
     path = save(b.m, "opening.ifc")
     found, _ = clash(path, "IfcWall", path, "IfcDuctSegment")
     assert {pair: row["shared_m3"] for pair, row in found.items()} == {("Wall", "Half beside it"): 0.009}
-    assert clash(path, "IfcWall", path, "IfcProduct")[1]["b"]["with_shape"] == 3, "openings are no elements"
-    assert len(clash(path, "IfcOpeningElement", path, "IfcDuctSegment")[0]) == 2, "unless you ask for them"
+    assert clash(path, "IfcWall", path, "IfcProduct")[1]["b"]["with_shape"] == 4, "openings are no elements"
+    assert len(clash(path, "IfcOpeningElement", path, "IfcDuctSegment")[0]) == 3, "unless you ask for them"
 
 
 def test_clash_says_when_it_cannot_tell():
@@ -147,6 +156,20 @@ def test_the_distance_between_two_elements():
     column, wall = named(model, "Column C1").GlobalId, named(model, "Wall G Inner").GlobalId
     (row,) = clash(path, column, path, wall, clearance=20)[0].values()
     assert row["distance_m"] == pytest.approx(2.3, abs=0.001)
+
+
+def test_the_distance_to_round_pipes():
+    """IfcOpenShell 0.8 draws them with so few sides that some seem to be 3 mm farther away."""
+    b = bench()
+    b.box(b.make("IfcWall", "Wall", b.storey, matrix()), 9, 0.2, 3)
+    circle = b.m.create_entity("IfcCircleProfileDef", ProfileType="AREA", Radius=0.5 * b.k)
+    for n, degrees in enumerate((0, 11, 18)):
+        pipe = b.make("IfcPipeSegment", f"Pipe {n}", b.storey, matrix(1 + 2 * n, 0.2 + 0.045 + 0.5, 0, degrees))
+        b.shape(pipe, api.geometry.add_profile_representation(b.m, context=b.body, profile=circle, depth=3))
+    b.done()
+    path = save(b.m, "round.ifc")
+    found, _ = clash(path, "IfcWall", path, "IfcPipeSegment", clearance=0.0465)
+    assert [row["distance_m"] for row in found.values()] == pytest.approx([0.045] * 3, abs=0.001)
 
 
 def test_the_functions_of_the_library_miss_clashes():

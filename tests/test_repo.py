@@ -137,7 +137,8 @@ def test_other_helpers_are_the_same_everywhere():
     """load() refuses a model that was cut off, results() never lets a program write over a model, and shared()
     measures what two shapes have in common, with the help of the others."""
     copies = dict(load=7, results=5, storey_of=2, wholes=2)
-    copies |= dict.fromkeys(("LINES", "Mesh", "turn", "world_shapes", "boxes", "meetings", "crossings", "shared"), 2)
+    copies |= dict.fromkeys(
+        ("LINES", "Mesh", "turn", "world_shapes", "boxes", "meetings", "crossings", "widths", "shared"), 2)
     found = collections.defaultdict(list)
     for path in PROGRAMS:
         source = path.read_text(encoding="utf-8")
@@ -145,4 +146,5 @@ def test_other_helpers_are_the_same_everywhere():
             name = getattr(node, "name", None) or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None)
             if name in copies:
                 found[name].append(ast.get_source_segment(source, node))
-    assert {name: (len(every), len(set(every))) for name, every in found.items()} == {k: (n, 1) for k, n in copies.items()}
+    counted = {name: (len(every), len(set(every))) for name, every in found.items()}
+    assert counted == {name: (number, 1) for name, number in copies.items()}

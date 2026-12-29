@@ -193,6 +193,29 @@ def test_ifc2x3_has_other_names():
     assert "Transparency" not in attributes("IfcSurfaceStyleShading")
 
 
+def test_ifc2x3_stairs_need_a_shape_type():
+    """The API writes the kind of the stair into ObjectType there, and leaves the mandatory attribute empty."""
+    b = quiet(models.Builder, "IFC2X3", "mm")
+    stair = b.make("IfcStair", "Stair", predefined="STRAIGHT_RUN_STAIR")
+    b.done()
+    assert (stair.ObjectType, stair.ShapeType) == ("STRAIGHT_RUN_STAIR", None)
+    attributes = ifcopenshell.schema_by_name("IFC2X3").declaration_by_name("IfcStair").all_attributes()
+    assert [a.optional() for a in attributes if a.name() == "ShapeType"] == [False]
+
+
+def test_layers_count_along_y_in_walls_and_upwards_in_slabs():
+    b = models.Builder("IFC4", "mm")
+    for cls, axis in (("IfcWall", "AXIS2"), ("IfcSlab", "AXIS3")):
+        element, kind = b.make(cls, cls), b.make(f"{cls}Type", cls)
+        layers = api.material.add_material_set(b.m, name=cls, set_type="IfcMaterialLayerSet")
+        api.material.add_layer(b.m, layer_set=layers, material=api.material.add_material(b.m, name="Concrete"))
+        api.material.assign_material(b.m, products=[kind], type="IfcMaterialLayerSet", material=layers)
+        api.type.assign_type(b.m, related_objects=[element], relating_type=kind)
+        usage = ifcopenshell.util.element.get_material(element)
+        assert (usage.LayerSetDirection, usage.DirectionSense, usage.OffsetFromReferenceLine) == (axis, "POSITIVE", 0)
+    b.done()
+
+
 def test_ifc2x3_filling_leaves_the_owner_empty():
     b = quiet(models.Builder, "IFC2X3", "mm")
     wall, door, opening = (b.make(c, c) for c in ("IfcWall", "IfcDoor", "IfcOpeningElement"))

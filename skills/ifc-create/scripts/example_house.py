@@ -313,4 +313,5 @@ if __name__ == "__main__":
     if not path.lower().endswith(".ifc"):
         sys.exit(f"{path} does not end with .ifc")  # writing model.ifczip would delete a model.ifc next to it
     model.write(path)
-    print(f"{path}: {len(model.by_type('IfcElement'))} elements on {len(model.by_type('IfcBuildingStorey'))} storeys")
+    elements = [e for e in model.by_type("IfcElement") if not e.is_a("IfcFeatureElement")]  # openings are none
+    print(f"{path}: {len(elements)} elements on {len(model.by_type('IfcBuildingStorey'))} storeys")

@@ -36,7 +36,8 @@ Write IFC4 unless the user needs something else.
    as named numbers, and keep the script: the next change is made there, not in the
    IFC file.
 3. **Build one storey, check it, then the next.**
-4. **Check** with `scripts/check_model.py` until `problems` is empty.
+4. **Check** with `scripts/check_model.py` until `problems` is empty. If its
+   `schema_check` says `attributes only`, `pytest` is missing: ask the user to install it.
 5. **Look** at pictures from at least two sides and one floor plan per storey.
 6. **Report** what was built, your assumptions, the check result and what is
    simplified.
@@ -112,7 +113,8 @@ Slabs need openings too, for stairs and shafts.
   with `type.assign_type`.
 - Walls and slabs get a material layer set on the type. The layers must add up to
   the real thickness. In a wall they count from its origin along local y. So let x run
-  along the outer face and y point inwards, and list the outermost layer first.
+  along the outer face and y point inwards, and list the outermost layer first. In a
+  slab they count upwards from its origin: list the lowest layer first.
 - A colour on a material shows only on elements made of that one material. For
   layered elements put the style on the shape:
   `style.assign_representation_styles(shape_representation=..., styles=[style])`.
@@ -135,15 +137,16 @@ else.
   finds the context for shapes. Older files may have only a plain `Model` context: use
   that one, and set `RepresentationIdentifier` to `Body` on every new shape.
 - Run `check_model.py --limit 1000` on the original as well, and act only on what is
-  new. Files from other programs often show `wrong opening` and `not in a wall` without
-  being wrong.
+  new. Files from other programs often show `wrong opening`, `not in a wall` and
+  `wrong layers`.
 
 **IFC2X3** needs more: a user and an application before anything can be created in
 an empty file (`owner.add_person_and_organisation`, `owner.add_application`, and the
 two functions in `owner.settings`), a `Position` on every profile,
 `InteriorOrExteriorSpace` on every room, and an `OwnerHistory` on the relationship
 that `feature.add_filling` returns. Door and window types are called `IfcDoorStyle` and
-`IfcWindowStyle`, a stair flight has `NumberOfRiser`, and a style has no `Transparency`.
+`IfcWindowStyle`, a stair needs a `ShapeType` and its flight has `NumberOfRiser`, and a
+style has no `Transparency`.
 
 ## Check and look
 
@@ -159,8 +162,9 @@ Fix the cause of a problem in the script and build again; do not patch the IFC.
 
 Then open the pictures and compare them with the design: number of doors and
 windows, which side they are on, roof direction, stairs that arrive where the hole
-is. A check that passes says the model is consistent. Only the picture and the
-numbers say that it is what the user asked for.
+is. The check does not see gaps: a roof above its walls, or a wall that ends short of
+the slab or of its neighbour. And only the picture and the numbers say that the model
+is what the user asked for.
 
 Finally read a few totals back from the file (floor area, wall area with
 `takeoff.py` from the `ifc` skill, number of elements per class) and compare them

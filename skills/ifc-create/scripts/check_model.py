@@ -3,21 +3,23 @@
     python check_model.py model.ifc [--limit 10]
 
 Prints JSON and exits with 1 when something under "problems" needs attention. Read-only.
-It is meant for your own work. Files from other programs often show "wrong opening" and
-"not in a wall" without being wrong: many export walls with the holes already cut.
+It is meant for your own work. Files from other programs often show "wrong opening", "not in
+a wall" and "wrong layers", because many export walls with the holes already cut.
 
-  wrong size       a door 24 cm wide, a wall 3 mm high: metres and project units were mixed up
+  wrong size       a wall 3 mm high or a beam 4 km away: metres and project units were mixed up. Or a
+                   door or window whose OverallWidth or OverallHeight is missing or not that of its shape
   no container     the element is on no storey, so many programs hide it
   no shape         the element has no body, or the geometry engine cannot build it
-  wrong height     the element is not on the storey it belongs to
+  wrong height     the element or room is not on the storey it belongs to
   storey mismatch  the Elevation attribute is not the height of the storey above the zero level of the building
   wrong layers     the material layers do not lie where the wall or slab is, or do not add up to its thickness
-  not in a wall    a door or window that fills no opening, or does not fit into it
-  wrong opening    an opening that cuts nothing out of its wall or slab, or leaves nothing of it
+  not in a wall    a door or window that fills no opening, does not fit into it or reaches past the wall
+  wrong opening    an opening that cuts nothing out of its wall or slab, leaves nothing of it, or has a door
+                   or window but does not go through
   overlap          two walls, slabs, columns, beams, stairs, roofs, pieces of furniture or equipment share space,
-                   or two rooms, or a room and a wall
+                   or two doors or windows, or two rooms, or a room and a wall
   twice            two elements of one class, or two openings of one wall, in the same place
-  floating         nothing within 5 cm below a wall, column, stair or piece of furniture
+  floating         nothing within 5 cm below a wall, column or stair, or below or beside a piece of furniture
   schema           what ifcopenshell.validate reports
 """
 
@@ -45,7 +47,7 @@ FAST = {  # what the faster geometry engine draws right
 }
 # Sensible sizes in metres: (smallest, largest) for the thinnest side and for the height.
 SIZES = {
-    "IfcDoor": ((0.02, 1.0), (1.5, 8.0)), "IfcWindow": ((0.01, 1.5), (0.15, 12.0)),
+    "IfcDoor": ((0.02, 5.0), (0.5, 8.0)), "IfcWindow": ((0.01, 1.5), (0.15, 12.0)),
     "IfcWall": ((0.02, 60.0), (0.1, 60.0)), "IfcSlab": ((0.01, 30.0), None), "IfcColumn": ((0.03, 5.0), (0.3, 60.0)),
     "IfcBeam": ((0.02, 30.0), None), "IfcSpace": ((0.2, 300.0), (1.5, 60.0)),
     "IfcStairFlight": ((0.02, 10.0), (0.1, 30.0)),
@@ -195,6 +197,18 @@ def crossings(triangles, points):
     return line[closed[line]], height[closed[line]], way[closed[line]], is_open
 
 
+def widths(a, b, angle, points):
+    """How wide the space that two shapes share is around each of these points: first along x, then along y."""
+    for order in ([1, 2, 0], [2, 0, 1]):
+        at, low, high = points[:, order], np.full(len(points), -np.inf), np.full(len(points), np.inf)
+        for s in (a, b):
+            line, z, *_ = crossings(s.turned(angle)[:, :, order], at[:, :2])
+            away = z - at[line, 2]
+            np.maximum.at(low, line[away < 0], away[away < 0])
+            np.minimum.at(high, line[away > 0], away[away > 0])
+        yield high - low
+
+
 def shared(a, b, tolerance=0.01):
     """The space that two shapes share, if they do more than touch: cubic metres, its sides along one of the two, and a
     point in it. The volume is None if an open surface hides the answer.
@@ -211,7 +225,9 @@ def shared(a, b, tolerance=0.01):
             return 0.0, None, None
         views.append((np.prod(high - low), angle, low[:2], (high - low)[:2]))
     _, angle, low, sides = min(views, key=lambda view: view[0])  # where the box that both have in common is smallest
-    for lines in LINES[: int(max(500, np.prod(sides) / 0.1**2))], LINES:  # one for every 10 cm. If few hit, all of them
+    # One line for every 10 cm, and so many that some 40 hit the four sides of a duct of thin sheet. If few hit, all.
+    enough = max(500, np.prod(sides) / 0.1**2, 10 * sides.max() / max(min(a.thickness, b.thickness), 1e-4))
+    for lines in LINES[: int(enough)], LINES:
         points = low + sides * lines
         (line_a, z_a, way_a, open_a), (line_b, z_b, way_b, open_b) = (
             crossings(s.turned(angle), points) for s in (a, b))
@@ -231,6 +247,9 @@ def shared(a, b, tolerance=0.01):
     if spans.min() <= touch:
         return nothing
     middles = np.c_[where, foot + lengths / 2]
+    some = slice(None, None, len(middles) // 200 + 1)
+    if np.min([lengths[some], *widths(a, b, angle, middles[some])], axis=0).max() <= thin:
+        return nothing  # only slivers, such as those around a duct that is 1 mm larger than its opening
     point = middles[((middles - middles.mean(0)) ** 2).sum(1).argmin()] @ turn(angle).T
     return float(lengths.sum() * np.prod(sides) / len(points)), spans, point
 
@@ -250,6 +269,30 @@ def load(path):
     return model
 
 
+def fit(filling, fillings, hole, wall, axes):
+    """What is wrong with a door or window in its opening, and whether the opening goes through its wall or roof.
+    `fillings` are all that share the opening, such as a door and the window beside it."""
+    # Look along the sides of the opening, as walls stand at any angle and roofs slope.
+    axes = min(turn(wall.angle), axes, key=lambda axes: np.prod(np.ptp(hole.triangles.reshape(-1, 3) @ axes, axis=0)))
+    filling, hole, wall, *fillings = (Mesh(s.element, s.triangles @ axes) for s in (filling, hole, wall, *fillings))
+    middle = hole.low + (hole.high - hole.low) * (0.51, 0.52, 0.53)  # not quite, as triangles may meet in the middle
+    thick = [*(width[0] for width in widths(wall, wall, 0, middle[None])), np.inf]  # just here, as walls can be round
+    k = np.argmin(np.minimum(thick, wall.high - wall.low))  # the direction through the wall
+    _, faces, *_ = crossings(wall.triangles[:, :, [k - 2, k - 1, k]], middle[None, [k - 2, k - 1]])
+    goes_through = not any((faces > end).sum() % 2 for end in (hole.low[k] - 0.01, hole.high[k] + 0.01))
+
+    along, name = np.arange(3) != k, wall.element.Name
+    past = lambda s: np.maximum(s.low - filling.low, filling.high - s.high)  # how far it reaches past something
+    first, last = np.min([s.low for s in fillings], 0), np.max([s.high for s in fillings], 0)
+    free = np.maximum(first - hole.low, hole.high - last)[along].max()
+    detail = (
+        f"stands beside {name}" if past(wall)[k] > (filling.high - filling.low)[k] / 2 + 0.05
+        else "does not fit into its opening" if past(hole)[along].max() > 0.15
+        else f"reaches past the end or the top of {name}" if past(wall)[along].max() > 0.1
+        else f"leaves {free:.2f} m of its opening free" if free > 0.25 else None)
+    return detail, goes_through
+
+
 def check(path):
     model = load(path)
     metres = unit_util.calculate_unit_scale(model)
@@ -259,10 +302,12 @@ def check(path):
     whole = world_shapes(model, [e for e in elements if getattr(e, "HasOpenings", ())], openings=False)
     problems, one_of = collections.defaultdict(list), lambda e, classes: any(e.is_a(c) for c in classes)
     drawn = lambda group, *classes: [e for e in group if e.id() in shapes and (not classes or one_of(e, classes))]
+    place = lambda e: placement_util.get_local_placement(e.ObjectPlacement) if e and e.ObjectPlacement else np.eye(4)
 
     def report(kind, e, detail):
         problems[kind].append({"GlobalId": e.GlobalId, "class": e.is_a(), "name": e.Name, "detail": detail})
 
+    centre = np.median([s.low for s in shapes.values()] or [[0, 0, 0]], 0)
     for e in [*elements, *rooms]:
         if e.id() not in shapes:
             if e.id() in whole:
@@ -273,33 +318,41 @@ def check(path):
         size = shapes[e.id()].size
         text = f"its size is {np.round(size, 3).tolist()} m"
         thin, tall = next((limits for cls, limits in SIZES.items() if e.is_a(cls)), ((0, 1000), None))
-        if not thin[0] <= size.min() <= thin[1] or tall and not tall[0] <= size[2] <= tall[1] or size.max() < 0.005:
+        height = size.max() if e.is_a("IfcWindow") else size[2]  # a skylight lies flat
+        if not thin[0] <= size.min() <= thin[1] or tall and not tall[0] <= height <= tall[1] or size.max() < 0.005:
             report("wrong size", e, text)
-        for name in ("OverallWidth", "OverallHeight"):
-            stated = (getattr(e, name, None) or 0) * metres
-            if stated and not 0.1 < stated / size.max() < 10:
-                report("wrong size", e, f"{name} says {stated:.3f} m, but {text}")
+        away = abs(shapes[e.id()].low - centre).max()
+        if away > 1000:
+            report("wrong size", e, f"it stands {away / 1000:.1f} km from the rest: was it placed in millimetres?")
+        if one_of(e, ("IfcDoor", "IfcWindow")):
+            stated = [value and round(value * metres, 3) for value in (e.OverallWidth, e.OverallHeight)]
+            own = Mesh(e, shapes[e.id()].triangles @ place(e)[:3, :3])  # along its own axes, as roof windows are tilted
+            sides = np.sort(min(size, own.high - own.low, key=np.prod))[1:]
+            if None in stated or (abs(np.sort(stated) - sides) > 0.3).any():  # a frame may be a bit larger
+                report("wrong size", e, f"OverallWidth and OverallHeight say {stated} m, but {text}")
         if shapes[e.id()].volume < 1e-9 and size.min() > 1e-6:
             report("no shape", e, "the shape has no volume: an open or inside-out surface")
 
-    for e in elements:
-        if element_util.get_container(e) is None:
+    for e in [*elements, *rooms]:
+        inside = getattr(e, "ContainedInStructure", ()) or element_util.get_aggregate(e)
+        if not (e.is_a("IfcSpace") or getattr(e, "FillsVoids", ())):  # a door would get the storey of its wall here
+            inside = element_util.get_container(e)
+        if not inside:
             report("no container", e, "not on any storey, directly or through its parent")
 
     storeys = sorted(model.by_type("IfcBuildingStorey"), key=lambda s: placement_util.get_storey_elevation(s))
-    place = lambda e: placement_util.get_local_placement(e.ObjectPlacement) if e and e.ObjectPlacement else np.eye(4)
     heights = {s.id(): place(s)[2, 3] * metres for s in storeys}
     for s in storeys:
         z = heights[s.id()] - place(element_util.get_aggregate(s))[2, 3] * metres  # above the zero of the building
         if s.Elevation is not None and abs(s.Elevation * metres - z) > 0.001:
             report("storey mismatch", s, f"Elevation says {s.Elevation * metres:.3f} m, its placement {z:.3f} m")
-    for e in drawn(elements):
-        storey = element_util.get_container(e, ifc_class="IfcBuildingStorey")
+    for e in drawn([*elements, *rooms]):
+        storey = element_util.get_container(e, ifc_class="IfcBuildingStorey") or element_util.get_aggregate(e)
         if storey is None or storey.id() not in heights:
             continue
         z, bottom, top = heights[storey.id()], shapes[e.id()].low[2], shapes[e.id()].high[2]
         above, lowest = min((h for h in heights.values() if h > z + 0.01), default=z + 30), min(heights.values())
-        strict = one_of(e, (*STANDING, "IfcDoor", "IfcWindow"))  # other things may reach into the next storey
+        strict = one_of(e, (*STANDING, "IfcDoor", "IfcWindow", "IfcSpace"))  # others may reach into the next storey
         if bottom > above + (-0.1 if strict else 0.5) or top < z + (0.01 if strict and z > lowest else -5):
             report("wrong height", e, f"from {bottom:.2f} to {top:.2f} m, but {storey.Name} is at {z:.2f} m")
 
@@ -312,9 +365,10 @@ def check(path):
             start = usage.OffsetFromReferenceLine * metres - (thick if usage.DirectionSense == "NEGATIVE" else 0)
             if abs(np.ptp(body) - thick) > 0.002:
                 report("wrong layers", e, f"the layers add up to {thick:.3f} m, the body to {np.ptp(body):.3f} m")
-            elif axis == 1 and abs(start - body.min()) > 0.002:
+            elif abs(start - body.min()) > 0.002:
                 report("wrong layers", e, f"the layers lie {start - body.min():.3f} m beside the body")
 
+    blind = set()  # openings with a door or window that end inside the wall
     for e in drawn(elements, "IfcDoor", "IfcWindow"):
         if not getattr(e, "FillsVoids", ()):
             if element_util.get_aggregate(e) is None:
@@ -322,15 +376,13 @@ def check(path):
             continue
         hole = e.FillsVoids[0].RelatingOpeningElement
         host = hole.VoidsElements[0].RelatingBuildingElement if hole.VoidsElements else None
-        if host and {hole.id(), host.id()} <= set(shapes):
-            angle = shapes[host.id()].angle
-            (low, high), (a, b), (c, d) = (shapes[x.id()].box(angle) for x in (e, hole, host))
-            through = np.arange(3) == np.argmin(d - c)  # the direction through the wall
-            middle = (low + high) / 2
-            if ((middle < c - 0.05) | (middle > d + 0.05))[through].any():
-                report("not in a wall", e, f"stands beside {host.Name}")
-            elif ((low < a - 0.15) | (high > b + 0.15))[~through].any():
-                report("not in a wall", e, "does not fit into its opening")
+        if host and hole.id() in shapes and host.id() in whole:
+            every = [shapes[f.id()] for f in drawn(r.RelatedBuildingElement for r in hole.HasFillings)]
+            detail, goes_through = fit(shapes[e.id()], every, shapes[hole.id()], whole[host.id()], place(hole)[:3, :3])
+            if detail:
+                report("not in a wall", e, detail)
+            if not goes_through:
+                blind.add(hole.id())
 
     for e in (e for e in elements if e.id() in whole):
         for hole in (relation.RelatedOpeningElement for relation in e.HasOpenings):
@@ -342,27 +394,36 @@ def check(path):
                 report("wrong opening", hole, f"cuts nothing out of {e.Name}")
             elif cut and cut > 0.99 * whole[e.id()].volume:  # the default engine then shows the wall uncut
                 report("wrong opening", hole, f"is larger than {e.Name} and leaves nothing of it")
+            elif hole.id() in blind:
+                report("wrong opening", hole, f"does not go through {e.Name}")
 
-    seen = collections.defaultdict(list)
+    kinds, twice = collections.defaultdict(list), set()
     for e in drawn([*elements, *openings]):
-        s, host = shapes[e.id()], [v.RelatingBuildingElement.id() for v in getattr(e, "VoidsElements", ())]
-        seen[(e.is_a(), *host, *np.round(s.low, 2), *np.round(s.high, 2), round(s.volume, 4))].append(e)
-    twice = {e.id(): first for first, *others in seen.values() for e in others}
-    for i, first in twice.items():
-        report("twice", model.by_id(i), f"same place and shape as {first.Name} ({first.GlobalId})")
+        host = [v.RelatingBuildingElement.id() for v in getattr(e, "VoidsElements", ())]
+        kinds[(e.is_a(), *host)].append(shapes[e.id()])
+    for kind in kinds.values():
+        corners = np.hstack([*boxes(kind)])
+        for i, s in enumerate(kind):
+            for other in (kind[j] for j in np.nonzero(abs(corners[:i] - corners[i]).max(1) < 0.005)[0]):
+                turned = abs(np.subtract(s.box(0.5), other.box(0.5))).max()  # tells apart the two halves of a square
+                if turned < 0.005 and abs(s.volume - other.volume) < 1e-4 + 0.01 * s.volume:
+                    twice.add(s.element.id())
+                    first = other.element
+                    report("twice", s.element, f"same place and shape as {first.Name} ({first.GlobalId})")
+                    break
 
-    solids, spaces, walls = ([shapes[e.id()] for e in group if e.id() not in twice]
-                             for group in (drawn(elements, *SOLID), drawn(rooms), drawn(elements, "IfcWall")))
-    found = [(*shared(a, b), a.element, b.element)
-             for groups in ((solids, solids), (spaces, spaces), (spaces, walls)) for a, b in meetings(*groups)]
+    solids, spaces, walls, fillings = ([shapes[e.id()] for e in group if e.id() not in twice] for group in (
+        drawn(elements, *SOLID), drawn(rooms), drawn(elements, "IfcWall"), drawn(elements, "IfcDoor", "IfcWindow")))
+    groups = (solids, solids), (spaces, spaces), (spaces, walls), (fillings, fillings)
+    found = [(*shared(a, b), a.element, b.element) for group in groups for a, b in meetings(*group)]
     for volume, _, point, a, b in sorted((f for f in found if f[0]), key=lambda f: -f[0]):  # the largest first
         where = "around " + ", ".join(f"{value:.2f}" for value in point)
         report("overlap", a, f"shares {volume:.2g} m3 with {b.is_a()} {b.Name} ({b.GlobalId}) {where}")
 
     low, high = boxes([shapes[e.id()] for e in drawn(elements)])
     for e in drawn(elements, *STANDING):
-        s = shapes[e.id()]
-        below = (low[:, :2] < s.high[:2]) & (high[:, :2] > s.low[:2])
+        s, side = shapes[e.id()], 0.05 if e.is_a("IfcFurnishingElement") else 0  # a cupboard can hang on a wall
+        below = (low[:, :2] < s.high[:2] + side) & (high[:, :2] > s.low[:2] - side)
         held = below.all(1) & (low[:, 2] - 0.05 <= s.low[2]) & (s.low[2] <= high[:, 2] + 0.05)  # includes itself
         if held.sum() < 2 and s.low[2] > low[:, 2].min() + 0.05:
             report("floating", e, f"its lowest point is at {s.low[2]:.2f} m and nothing is below it")
@@ -379,7 +440,6 @@ def check(path):
         text = " ".join(str(s.get("message")).split())
         problems["schema"].append({"detail": text[:200], "where": str(s.get("instance"))[:120]})
 
-    low, high = boxes(shapes.values())
     return {
         "file": path, "schema": model.schema_identifier, "elements": len(elements),
         "by_class": dict(collections.Counter(e.is_a() for e in elements).most_common()),

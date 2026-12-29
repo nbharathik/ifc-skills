@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import uuid
 import zlib
 
 import models
@@ -21,6 +22,7 @@ import ifcopenshell.api.classification
 import ifcopenshell.api.geometry
 import ifcopenshell.api.owner
 import ifcopenshell.api.pset
+import ifcopenshell.guid
 import ifcopenshell.util.element as element_util
 import ifcopenshell.validate
 
@@ -33,6 +35,26 @@ def command(*arguments, folder=None):
     )
     assert done.returncode in (0, 1) and "Traceback" not in done.stderr, done.stderr
     return done
+
+
+@pytest.mark.parametrize("skill, name, arguments", [
+    ("ifc", "takeoff", ["model.ifc", "IfcWall", "--out", "model.ifc"]),
+    ("ifc", "compare", ["model.ifc", "model.ifc", "--out", "model.ifc"]),
+    ("ifc", "snapshot", ["model.ifc", "model.ifc"]),
+    ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out", "model.ifc"]),
+    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "new.ifc", "--out", "model.ifc"]),
+    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifc"]),
+    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifczip"]),
+])
+def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
+    """The last one is a trap of IfcOpenShell: to write a zip, it writes model.ifc first and then deletes it."""
+    model = tmp_path / "model.ifc"
+    shutil.copy(house_file()[0], model)
+    before = model.read_bytes()
+    path = SKILLS / skill / "scripts" / f"{name}.py"
+    done = subprocess.run([sys.executable, path, *arguments], capture_output=True, text=True, cwd=tmp_path)
+    assert model.is_file() and model.read_bytes() == before
+    assert done.returncode and "Traceback" not in done.stderr and "model" in done.stderr, done.stderr
 
 
 # ---- ifc/scripts/snapshot.py ---------------------------------------------------------------------
@@ -302,13 +324,14 @@ def rule_set():
     from ifctester.ids import Attribute, Classification, Entity, Material, PartOf, Property, Restriction
 
     wall = [Entity("IFCWALL")]
-    outside = lambda pset: [
+    outside = lambda pset, value="true": [
         *wall,
-        Property(propertySet=pset, baseName="IsExternal", value="TRUE", dataType="IFCBOOLEAN"),
+        Property(propertySet=pset, baseName="IsExternal", value=value, dataType="IFCBOOLEAN"),
     ]
     fire = lambda name="FireRating", **k: Property(
         propertySet="Pset_WallCommon", baseName=name, dataType="IFCLABEL", **k
     )
+    text = lambda **k: Restriction(options=k)
     length = lambda name="Length", **k: Property(
         propertySet="Qto_WallBaseQuantities",
         baseName=name,
@@ -361,6 +384,29 @@ def rule_set():
         ),
         ("no proxies", [Entity("IFCBUILDINGELEMENTPROXY")], [], "prohibited", "proven"),
         ("optional value", wall, [fire(value="F90", cardinality="optional")], "required", "proven"),
+        ("names in plain letters", wall, [Attribute("Name", text(pattern="[A-Za-z0-9_ .-]+"))], "required", "proven"),
+        ("names of at least two letters", wall, [Attribute("Name", text(minLength="2"))], "required", "proven"),
+        # IfcTester reads these in another way than the standard: "FALSE" selects what is true, and so on.
+        ("boolean in capitals", outside("Pset_WallCommon", "FALSE"), [fire()], "optional", "not standard"),
+        ("class in mixed case", [Entity("IfcWall")], [fire()], "required", "not standard"),
+        ("pattern with anchors", wall, [fire(value=text(pattern="^F[0-9]+$"))], "required", "not standard"),
+        ("prohibited, but with a requirement", wall, [fire()], "prohibited", "not standard"),
+        ("no proxies, but the usage was forgotten", [Entity("IFCBUILDINGELEMENTPROXY")], [], "optional", "toothless"),
+        (  # in a millimetre file IfcTester compares 0.5 with 900, so every door passes
+            "door width as an attribute",
+            [Entity("IFCDOOR")],
+            [Attribute("OverallWidth", Restriction(options={"minInclusive": "0.5"}, base="double"))],
+            "required",
+            "partly",
+        ),
+        (
+            "doors sit in a wall",
+            [Entity("IFCDOOR")],
+            [PartOf(name="IFCWALL", relation="IFCRELVOIDSELEMENT IFCRELFILLSELEMENT")],
+            "required",
+            "partly",
+        ),
+        ("pattern that IfcTester cannot read", wall, [fire(value=text(pattern="(?i)f30"))], "required", "stopped"),
     ]
 
 
@@ -562,8 +608,78 @@ def test_anonymise_leaves_ordinary_words_and_the_software_alone():
     assert report["also_replaced_elsewhere"] == {"Weiß": 1, "WEISS": 1}, "so that a person can see it was a colour"
     assert report["software_stays"] == ["Planwerk 2026", "Planwerk Software"]
 
-    report = run(source, str(TEMP / "ordinary-2.ifc"), terms=["Weiß=Weiß"])  # the way to say: leave this word alone
-    assert notes(report, "IfcWall")["Farbe"] == "Putz Weiß" and report["still_present"] == {}
+    for same in ("Weiß=Weiß", "weiss=weiss"):  # the way to say: leave this word alone
+        report = run(source, str(TEMP / "ordinary-2.ifc"), terms=[same])
+        assert notes(report, "IfcWall")["Farbe"] == "Putz Weiß" and report["still_present"] == {}
+
+
+def cleaned(name, texts, people=(), prepare=None, **options):
+    """(what became of each text, the report). The texts are properties of a wall, the people are in the file."""
+    model, _ = build()
+    person, office = model.by_type("IfcPerson")[0], model.by_type("IfcOrganization")[0]
+    person.FamilyName, person.GivenName, office.Name = *people, *("Nobody", None, "Company")[len(people):]
+    note(model, model.by_type("IfcWall")[0], **{f"Text {i}": text for i, text in enumerate(texts)})
+    if prepare:
+        prepare(model)
+    report = program("ifc-anonymise", "anonymise").clean(
+        save(model, f"{name}.ifc"), str(TEMP / f"{name}-clean.ifc"), **options
+    )
+    after = element_util.get_pset(ifcopenshell.open(report["written"]).by_type("IfcWall")[0], "Notes")
+    return [after[f"Text {i}"] for i in range(len(texts))], report
+
+
+def test_anonymise_finds_a_name_in_every_spelling():
+    """Next to an underscore, which many type names use, and with an umlaut or without."""
+    texts = ["Mueller_Wand_24", "Wand Müller", "WAND MÜLLER", "Wand von Krueger", "Nord_Krüger", "Krügerstraße 3"]
+    after, report = cleaned("spelling", texts, ["Mueller", None, "Architekten Krüger"], terms=["HM=X"])
+    assert after == ["removed_Wand_24", "Wand removed", "WAND removed", *texts[3:]] and not report["still_present"]
+    parts = report["you_decide"]["parts of removed names in other texts"]["most_common"]
+    assert [p["times"] for p in parts] == [2], "a single word of a longer name is not replaced, but reported"
+    assert list(report["inside_longer_words"]) == ["Krüger"]
+    assert "Nothing matched --term HM" in report["result"]
+
+
+def test_anonymise_leaves_levels_and_rebar_alone():
+    """They look like phone numbers and e-mail addresses."""
+    ordinary = [
+        "EG +0.00 (112.50)", "OG +3.50 (115.20)", "+10.5 (112.50)", "OKFF +0.000 - 3.500", "Bügel 12@12.5cm",
+        "Rebar #4@12.5", "HA10@15.0", "Trennwand mobil 1200 / 2400", "https://www.example.com/media/x.png", "M 1:50",
+    ]
+    assert cleaned("ordinary-texts", ordinary)[0] == ordinary
+    private = [
+        "+49 381 1234567", "+49 (0)381 498-1234", "+1.415.555.2671", "+49.381 1234567", "mobil 0171 1234567",
+        "Tel. 0381/498-1234", "a.b@mail.example.com", "D:/Projekte/Dreyer/Haus.rvt", r"D:\Projekte\Haus.rvt",
+        "/home/erika/haus.ifc",
+    ]
+    assert cleaned("private-texts", private)[0] == [
+        *["removed"] * 4, "mobil removed", "Tel. removed", *["removed"] * 4
+    ]
+
+
+def test_anonymise_proof_is_not_misled_by_ids_and_keywords():
+    """A short name is in some GlobalId by chance, "Axis" is the name of a shape, and "Port" is part of a class."""
+    chance = "0Hahn0000000000000000A"
+    texts, report = cleaned(
+        "chance", ["Bauteil"], ["Hahn", None, "Axis"], terms=["Port"],
+        prepare=lambda model: setattr(model.by_type("IfcSlab")[0], "GlobalId", chance),
+    )
+    assert report["still_present"] == {}
+    clean = ifcopenshell.open(report["written"])
+    assert clean.by_guid(chance) and "Axis" in {
+        c.ContextIdentifier for c in clean.by_type("IfcGeometricRepresentationSubContext")
+    }
+
+
+def test_anonymise_names_what_it_leaves():
+    """Text without letters may be a coordinate or a postal code, and IFC4X3 calls the description of a property so."""
+    _, report = cleaned("numbers-as-text", ["48.137154, 11.576124", "80331", "F90", "12"])
+    assert {"Text 0", "Text 1"} <= set(report["names_of_other_text_properties"])
+    assert "Text 3" not in report["names_of_other_text_properties"]
+    model, _ = build("IFC4X3")
+    note(model, model.by_type("IfcWall")[0], Zustand="gut")
+    next(p for p in model.by_type("IfcProperty") if p.Name == "Zustand").Specification = "laut Hansen"
+    report = program("ifc-anonymise", "anonymise").clean(save(model, "4x3.ifc"), str(TEMP / "4x3-clean.ifc"))
+    assert "laut Hansen" in json.dumps(report["you_decide"]["descriptions"])
 
 
 def test_anonymise_says_when_an_option_did_nothing():
@@ -584,15 +700,20 @@ def test_anonymise_can_keep_groups_and_change_ids():
     assert kept.by_type("IfcMapConversion") and kept.by_type("IfcBuilding")[0].Name == "Haus Müller"
     assert not [e for e in kept.by_type("IfcPerson") if e.FamilyName == "Mustermann"]
     model = ifcopenshell.open(source)
-    wall = model.by_type("IfcWall")[0]
-    note(model, wall, IfcGUID=wall.GlobalId)
+    wall, other = model.by_type("IfcWall")[:2]
+    as_uuid = lambda element: str(uuid.UUID(ifcopenshell.guid.expand(element.GlobalId)))
+    note(model, wall, IfcGUID=wall.GlobalId, Both=f"{wall.GlobalId}|{other.GlobalId}")
+    wall.Tag = as_uuid(wall).upper()  # ArchiCAD writes it like this, Revit writes two ids into the name of a connection
     source = save(model, "ids.ifc")
     report = run(source, str(TEMP / "new-ids.ifc"), new_ids=True)
     ids = lambda path: {r.GlobalId for r in ifcopenshell.open(path).by_type("IfcRoot")}
     assert not ids(source) & ids(report["written"])
     model = ifcopenshell.open(report["written"])
     wall = model.by_type("IfcWall")[0]
-    assert element_util.get_pset(wall, "Notes", "IfcGUID") == wall.GlobalId, "some programs write the id a second time"
+    notes = element_util.get_pset(wall, "Notes")
+    assert notes["IfcGUID"] == wall.GlobalId, "some programs write the id a second time"
+    assert notes["Both"] == f"{wall.GlobalId}|{model.by_type('IfcWall')[1].GlobalId}" and wall.Tag == as_uuid(wall).upper()
+    assert report["still_present"] == {}
     assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(source)
 
 

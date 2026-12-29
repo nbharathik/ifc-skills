@@ -37,19 +37,16 @@ the shape is closed.
 by class and storey; then changed data; then export noise in one line. Give the
 GlobalId with every name.
 
-**What goes wrong without the script:**
+**One line each, not one per element:** a whole model that was shifted; classes that
+were renamed because the schema differs (`IfcWallStandardCase` to `IfcWall`); proxies
+that became real classes; and shapes that an exporter now draws in another way, such
+as faces instead of solids (`warnings` says so, and these changes have `drawn_as`).
 
-| trap | what happens |
-|---|---|
-| IfcDiff with its defaults | 0.8 compares shapes only, 0.9 shapes and attributes. A changed property, storey or material comes back as "no change" |
-| IfcDiff 0.8 with `container` or `aggregate` | every element is reported as changed, even between two identical files |
-| Opening sizes and materials | IfcDiff never reports them. A door opening 30 cm taller is "no change" |
-| Exporters that write new GlobalIds | comparing by GlobalId alone reports every element as deleted and added again, although the building is the same |
-| GlobalIds used twice | a list kept by GlobalId loses one of the two elements without a message |
-| Exporters that draw shapes in another way | in two versions of a public heating model 458 shapes differ, but 413 of them still fill the same box: faces instead of solids. `warnings` says so, and these changes have `drawn_as` |
-| Different length units | raw numbers differ by 1000 although nothing moved |
-| The whole model shifted | that is one change, not one per element |
-| Different schemas | classes are renamed (`IfcWallStandardCase` to `IfcWall`) and proxies become real classes; both are worth one line each |
+**Do not use IfcDiff instead.** It never reports opening sizes or materials: a door
+opening 30 cm taller is "no change". With its defaults, 0.8 compares shapes only and
+0.9 shapes and attributes, so a changed property or storey is "no change" too. On 0.8
+with `container` or `aggregate`, every element is reported as changed, even between
+two identical files.
 
 **After an edit**, compare the original with the edited copy. The report must
 show the change the user asked for and nothing else. If it shows more, stop and

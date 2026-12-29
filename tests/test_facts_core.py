@@ -20,8 +20,10 @@ from common import (
 
 import ifcopenshell
 import ifcopenshell.api
+import ifcopenshell.api.aggregate
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
+import ifcopenshell.api.spatial
 import ifcopenshell.api.unit
 import ifcopenshell.geom
 import ifcopenshell.util.element as element_util
@@ -79,7 +81,7 @@ def change(old, new, **options):
     return program("ifc", "compare").compare(old, new, **options)
 
 
-# ---- ifc/SKILL.md --------------------------------------------------------------------------------
+# ---- ifc/SKILL.md and ifc/geometry.md ------------------------------------------------------------
 
 
 def test_unit_scale_is_for_lengths_only():
@@ -281,14 +283,18 @@ def test_verbose_psets_fail_on_nested_quantities():
         element_util.get_psets(wall, verbose=True)
 
 
-def test_release_candidates_cannot_be_opened():
-    path = TEMP / "rc.ifc"
+@pytest.mark.parametrize("schema", ["IFC4X3_RC2", "IFC4X1", "IFC4X2", "IFC4X3", "IFC4X3_ADD2"])
+def test_schemas_that_cannot_be_opened(schema):
+    path = TEMP / f"{schema}.ifc"
     path.write_text(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n"
-        "FILE_SCHEMA(('IFC4X3_RC2'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
+        f"FILE_SCHEMA(('{schema}'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
     )
-    with pytest.raises(ifcopenshell.SchemaError):
-        ifcopenshell.open(str(path))
+    if schema == "IFC4X3_ADD2" or OLD and schema != "IFC4X3_RC2":
+        assert ifcopenshell.open(str(path)).schema_identifier == schema
+    else:
+        with pytest.raises(ifcopenshell.SchemaError):
+            ifcopenshell.open(str(path))
 
 
 def test_schema_rules_need_pytest():
@@ -351,9 +357,31 @@ def test_lookups():
         assert "Pset_WallCommon" in ifcopenshell.util.pset.get_template(schema).get_applicable_names("IfcWall")
         with pytest.raises(Exception):
             doc.get_entity_doc(schema, "IfcWallThing")
-    wall = ifcopenshell.ifcopenshell_wrapper.schema_by_name("IFC4").declaration_by_name("IfcWall")
-    assert wall.supertype().name() == "IfcBuildingElement"
-    assert {s.name() for s in wall.subtypes()} == {"IfcWallStandardCase", "IfcWallElementedCase"}
+        assert doc.get_property_set_doc(schema, "Pset_WallThing") is None
+        assert (doc.get_property_set_doc(schema, "Qto_WallBaseQuantities") is None) == (schema == "IFC2X3")
+        identifier = ifcopenshell.file(schema=schema).schema_identifier
+        wall = ifcopenshell.ifcopenshell_wrapper.schema_by_name(identifier).declaration_by_name("IfcWall")
+        if schema == "IFC4":
+            assert wall.supertype().name() == "IfcBuildingElement"
+            assert {s.name() for s in wall.subtypes()} == {"IfcWallStandardCase", "IfcWallElementedCase"}
+
+
+def test_which_storey():
+    """Why the skill asks every element for its storey, and does not ask the storey for its elements."""
+    b = bench()
+    room, upper = b.make("IfcSpace", "Kitchen"), b.make("IfcBuildingStorey", "First", at=models.matrix(z=3))
+    api.aggregate.assign_object(b.m, products=[room], relating_object=b.storey)
+    chair = drawn(b, "IfcFurniture", "Chair", rectangle(0, 0, 1, 1))
+    api.spatial.assign_container(b.m, products=[chair], relating_structure=room)
+    storey_of = lambda element: element_util.get_container(element, ifc_class="IfcBuildingStorey")
+    assert element_util.get_container(chair) == room and storey_of(chair) == b.storey
+    assert storey_of(room) is None and element_util.get_aggregate(room) == b.storey
+    wall = drawn(b, "IfcWall", "Wall", rectangle(0, 0, 4, 0.2), height=6.0)
+    opening = b.opening(wall, models.matrix(1, 0, 3), 1, 1, 2)
+    door = b.make("IfcDoor", "Door", upper)
+    b.m.create_entity("IfcRelFillsElement", ifcopenshell.guid.new(), None, None, None, opening, door)
+    assert storey_of(door) == upper
+    assert all(door in element_util.get_decomposition(storey) for storey in (b.storey, upper)), "counted twice"
 
 
 def rules(applicability, requirements, usage="required", version=("IFC4",)):

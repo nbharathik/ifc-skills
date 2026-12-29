@@ -6,6 +6,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import types
 
 import models
 import numpy as np
@@ -336,6 +337,18 @@ def test_takeoff_groups():
     assert count("material") == {"Plaster + Concrete C30/37 + Mineral wool": 7, "Gypsum block": 1, "no material": 1}
 
 
+def test_takeoff_puts_furniture_on_the_storey_of_its_room():
+    """Furniture stands in a room, and the room is part of a storey. Counting by room would hide it."""
+    b = bench()
+    room = b.make("IfcSpace", "Kitchen")
+    api.aggregate.assign_object(b.m, products=[room], relating_object=b.storey)
+    chair = drawn(b, "IfcFurniture", "Chair", rectangle(0, 0, 1, 1))
+    api.spatial.assign_container(b.m, products=[chair], relating_structure=room)
+    assert element_util.get_container(chair).is_a("IfcSpace"), "why the skill passes ifc_class"
+    _, report = takeoff(save(b.m, "chair.ifc"), "IfcFurniture", "storey")
+    assert [g["storey"] for g in report["groups"]] == ["Ground"]
+
+
 @pytest.mark.parametrize("prefix", ["MILLI", "CENTI", None])
 def test_takeoff_with_other_area_and_volume_units(prefix):
     """Files in mm2 and mm3 are where unit_util.calculate_unit_scale goes wrong."""
@@ -556,7 +569,28 @@ def test_takeoff_counts_no_volume_for_open_shapes():
     b.done()
     rows, report = takeoff(save(b.m, "open.ifc"), "IfcBuildingElementProxy")
     assert {r["name"]: r.get("measured Volume") for r in rows} == {"solid": 1.0, "tube": None, "terrain": None}
-    assert report["notes"][-1] == "2 shapes are not closed, so they have no volume: none is counted for them"
+    assert report["notes"][-1] == "2 shapes are not closed or not complete, so no volume is counted for them"
+
+
+def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
+    """IfcOpenShell 0.9.0 does this to 12 washbasins in a public file: while it cuts two small openings out of one
+    part, it drops others that are nowhere near them. Here the last part is taken out of the shape by hand."""
+    b = bench()
+    drawn(b, "IfcFurniture", "whole", rectangle(0, 0, 1, 1), rectangle(2, 0, 3, 1), height=1.0)
+    path, helper = save(b.m, "parts.ifc"), program("ifc", "takeoff")
+    assert takeoff(path, "IfcFurniture")[0][0]["measured Volume"] == 2.0
+    draw = helper.shapes
+
+    def lose_the_last_part(*arguments):
+        for shape in draw(*arguments):
+            ids = np.array(shape.geometry.item_ids)
+            faces = np.array(shape.geometry.faces).reshape(-1, 3)[ids != ids.max()]
+            geometry = types.SimpleNamespace(verts=shape.geometry.verts, faces=faces.ravel(), item_ids=ids[ids != ids.max()])
+            yield types.SimpleNamespace(id=shape.id, geometry=geometry)
+
+    monkeypatch.setattr(helper, "shapes", lose_the_last_part)
+    rows, report = takeoff(path, "IfcFurniture")
+    assert "measured Volume" not in rows[0] and "1 shapes are not closed or not complete" in report["notes"][-1]
 
 
 def test_takeoff_counts_elements_that_share_a_globalid():

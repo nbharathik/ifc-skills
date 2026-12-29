@@ -315,10 +315,17 @@ def draw(
     }
 
 
+def results(path):
+    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
+        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    return path
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("model")
-    parser.add_argument("picture")
+    parser.add_argument("picture", type=results)
     parser.add_argument("--view", default="iso")
     parser.add_argument("--storey")
     parser.add_argument("--cut", type=float)

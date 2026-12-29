@@ -43,8 +43,6 @@ measuring the shapes gives 5,505 m²."
 - Curved walls, folded roofs and elements that go round a corner have no such face.
   The script divides their volume by the thickness in the file if that fits the
   shape, and says so in `measured_area_method`. Otherwise it gives no area.
-- Programs measure walls with slanted ends or recesses in different ways. The script
-  accepts every stored area between the smallest and the largest reading.
 - Walls, slabs and coverings overlap in meaning. Do not add classes together
   without saying so: a roof and its slabs, a curtain wall and its panels, or a
   wall and its cladding would be counted twice. The same goes for elements that
@@ -55,8 +53,8 @@ measuring the shapes gives 5,505 m²."
   with `ifcopenshell.util.shape.get_footprint_area(shape.geometry)`. Neither
   follows a national rule such as DIN 277 by itself; say that when it matters.
 - Reinforcement: a weight that is not stored is the measured volume times 7,850 kg/m³.
-  Say that the density is an assumption. Use the script for the volume, because on
-  IfcOpenShell 0.8 `ifcopenshell.util.shape.get_volume` is wrong for bars.
+  Say that the density is an assumption, and take the volume from the script: your own
+  code gets bars wrong (`geometry.md`).
 - Doors and windows: count by type, and take `OverallWidth` and `OverallHeight`
   from the element. They are in project units.
 - Waste, laps, formwork and reinforcement are not in the model. Do not add them
@@ -73,8 +71,7 @@ results = ifc5d.qto.quantify(model, set(elements), rules)
 ifc5d.qto.edit_qtos(model, results)
 ```
 
-- Values are in the project's own units, so lengths are in millimetres in a
-  millimetre file.
+- Values are in the project's own units.
 - Elements it has no rule for are missing from `results`, among them many doors
   and proxies. Report `len(results)` of `len(elements)`.
 - Its `NetSideArea` and `GrossSideArea` have the layer problem described above.

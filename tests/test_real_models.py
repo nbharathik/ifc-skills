@@ -56,6 +56,8 @@ def test_shapes_are_complete_or_reported(path):
         measured = found.get(element.id())
         if measured is not helper.OPEN:
             assert (measured.surface if measured else 0) == pytest.approx(area, rel=0.02), str(element)
+        if measured and measured is not helper.OPEN:
+            assert not helper.incomplete(model, element, shape.geometry), str(element)
 
 
 def test_takeoff(path):

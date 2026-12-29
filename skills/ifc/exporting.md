@@ -7,9 +7,9 @@ before putting values from a spreadsheet back into a model.
 
 Query first, as in `SKILL.md`, then write. For a plain CSV use Python's `csv`
 module with `encoding="utf-8-sig"`: without that mark Excel shows umlauts as
-rubbish. IfcCSV writes CSV, Excel and LibreOffice files directly. Install the
-version that matches IfcOpenShell. Excel also needs `pandas` and `openpyxl`, and
-LibreOffice `pandas` and `odfpy`; without them you get a `NameError`:
+rubbish. IfcCSV writes CSV, Excel and LibreOffice files directly. Excel also needs
+`pandas` and `openpyxl`, and LibreOffice `pandas` and `odfpy`; without them you get a
+`NameError`:
 
 ```python
 import ifccsv

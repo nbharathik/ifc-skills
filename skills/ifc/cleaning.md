@@ -1,11 +1,9 @@
 # Fixing and cleaning models
 
 Part of the `ifc` skill. Read `editing.md` first: work on a copy, propose, apply,
-verify. This file says which tool to use for each job, and which ones damage
-models.
+verify.
 
-IfcPatch has ready-made recipes. Install the version that matches IfcOpenShell
-(`python -m pip install "ifcpatch==0.8.5"` for 0.8.5). Arguments are positional:
+IfcPatch has ready-made recipes. Arguments are positional:
 
 ```python
 import contextlib, io, ifcpatch
@@ -64,8 +62,7 @@ with zipfile.ZipFile("model.ifczip", "w", zipfile.ZIP_DEFLATED) as archive:
 
 Never use `model.write("model.ifczip")`. It writes a temporary `model.ifc` next to
 the archive and deletes it afterwards. On macOS and Linux a `model.ifc` that was
-already there is lost, and that can be the user's only copy. On Windows the call
-stops with an error instead.
+already there is lost, and that can be the user's only copy.
 
 **Units.** `ConvertLengthUnit` converts shapes, lengths and length properties.
 Areas and volumes have their own units and stay as they are.

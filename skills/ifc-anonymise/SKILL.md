@@ -1,6 +1,6 @@
 ---
 name: ifc-anonymise
-description: Use before an IFC model leaves the team, for example for publication, research, a support ticket, a tender or a training dataset, to find and remove names of people and companies, addresses, coordinates, project names, e-mail addresses and file paths, and to prove that they are gone. Also for "anonymize", "scrub", "strip personal data", "GDPR" or "DSGVO" requests about .ifc files. Works on a copy and keeps shapes, types, materials and properties.
+description: Use before an IFC model leaves the team, for example for publication, research, a support ticket, a tender or a training dataset, to find and remove names of people and companies, addresses, coordinates, project names, e-mail addresses and file paths, and to prove that they are gone. Also for "anonymize", "scrub", "strip personal data", "GDPR" or "DSGVO" requests about .ifc files.
 license: MIT
 metadata:
   version: "0.2.0"
@@ -8,15 +8,10 @@ metadata:
 
 # Anonymising IFC models
 
-IFC files say more than people expect: login names, office addresses, the exact
-coordinates of the site, and file paths such as `C:\Users\...` in the name of a
-schedule. This skill finds and removes them and then searches the new file for every
-removed value.
-
 **Be honest about the limit.** The shape itself can give a building away, and so can
-room names, a rare product or a logo. This removes what can be found by field and by
-word, and lists what it is not sure about. It is not legal advice and no guarantee of
-anonymity; say that when the user asks about data protection law.
+room names, a rare product or a logo. The program removes what can be found by field
+and by word, and lists what it is not sure about. It is not legal advice and no
+guarantee of anonymity; say that when the user asks about data protection law.
 
 Setup: Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. The script is
 `scripts/anonymise.py` in this folder. It never changes the original.
@@ -35,8 +30,9 @@ python <this folder>/scripts/anonymise.py scan model.ifc --out .ifc-skills/findi
 ```
 
 Show the user a short summary: how many findings per group, with one or two
-examples, and the whole `you_decide` part. Do not paste every name into the
-conversation.
+examples, and the `you_decide` part. The printed report stops at 40 values per list:
+`different_values` is the real number, and `findings.json` has them all, so read the
+room names there. Do not paste every name into the conversation.
 
 `findings.json` is itself a list of everything personal. Keep it in `.ifc-skills/`,
 which the program sets up so that git ignores it, and delete it when the job is done.
@@ -45,7 +41,8 @@ which the program sets up so that git ignores it, and delete it when the job is 
 addresses, location, project names, properties of the project, the site and the
 building that are called Client, Verfasser, Projektnummer and the like, and e-mail
 addresses, phone numbers and file paths in any text. A removed name also goes wherever
-else it appears. The software and the companies that only made it stay
+else it appears, but the words of a description or of the file name are not looked for:
+pass those as `--term`. The software and the companies that only made it stay
 (`software_stays`).
 
 `you_decide` needs a person:
@@ -74,11 +71,11 @@ python <this folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lin
 | `--term "old=new"` | replaces a word everywhere, also inside longer texts; without `=` it becomes "removed". Repeat it |
 | `--property NAME` | blanks every property with this name. Repeat it |
 | `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts` |
-| `--new-ids` | new GlobalIds, so nobody can match the elements by their id. Issues and schedules that refer to the old ids no longer fit. Tags and the numbers in names that Revit writes stay |
+| `--new-ids` | new GlobalIds, so nobody can match the elements by their id, also where a program repeats the id in a name, a tag or a property. Issues and schedules that refer to the old ids no longer fit. The element numbers that Revit writes into tags and names stay |
 
 Think of the words nobody put in a field: the client's short name, the street, the
 project code, the architect's initials in type names. Ask for them and pass each as
-a `--term`. Names of elements, types, materials and layers are searched but not listed.
+a `--term`. `not_listed` in the report says what the program does not show you.
 
 ## 4. Read the proof
 
@@ -90,8 +87,8 @@ a `--term`. Names of elements, types, materials and layers are searched but not 
 - `also_replaced_elsewhere` shows names that were replaced in other texts. If one of
   them is an ordinary word, as in the colour "Weiß" after a person called Weiß, clean
   again with `--term "Weiß=Weiß"`: the same word on both sides leaves it alone.
-- `inside_longer_words` lists values that survive inside other words, such as a
-  street name made from a removed surname. Look at each one.
+- `inside_longer_words` lists names of five letters or more that survive inside other
+  words, such as a street name made from a removed surname. Look at each one.
 - `you_decide` is computed again from the new file. Go through it once more.
 - `before` and `after` must match.
 
@@ -115,7 +112,6 @@ the texts you replaced may differ.
 
 - **Searching the file with a text editor.** IFC writes "Müller" as
   `M\X2\00FC\X0\ller`, so a search for the name finds nothing although it is there.
-- **IfcPatch `PurgeData`.** It deletes all properties, types and materials, which
-  makes the model useless, and leaves the author in the file header and the map
-  coordinates in place.
+- **IfcPatch `PurgeData`.** It deletes all properties, types and materials, and
+  leaves the author in the file header and the map coordinates in place.
 - **Search and replace on the raw text.** It breaks references and encodings.

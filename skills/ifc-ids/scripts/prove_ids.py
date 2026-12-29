@@ -8,11 +8,13 @@ the data behind each requirement in memory (takes the property away, puts a wron
 in, removes the material) and looks whether the rule notices. Nothing is written.
 
 Verdict per specification:
-  proven      applies to elements, and every requirement was seen to pass and to fail
-  untested    applies to no element of this model, so its result says nothing
-  only fails  no element meets a requirement: a real gap in the model, or a wrong name, type or unit
-  toothless   a requirement still passes after its data was broken
-  partly      some requirement could not be broken automatically; see its note
+  proven        applies to elements, and every requirement was seen to pass and to fail
+  untested      applies to no element of this model, so its result says nothing
+  only fails    no element meets a requirement: a real gap in the model, or a wrong name, type or unit
+  toothless     nothing can fail, or a requirement still passes after its data was broken
+  partly        some requirement could not be broken automatically; see its note
+  not standard  IfcTester accepts what the standard forbids, and other checkers do not; see `notes`
+  stopped       IfcTester cannot read the rule; see `notes`
 """
 
 import argparse
@@ -23,6 +25,7 @@ import sys
 import ifcopenshell
 import ifcopenshell.guid
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.unit as unit_util
 import ifctester.facet
 import ifctester.ids
 
@@ -81,7 +84,7 @@ def relations(model, element, facet):
         wanted = {"IFCRELAGGREGATES": "IfcRelAggregates", "IFCRELASSIGNSTOGROUP": "IfcRelAssignsToGroup",
                   "IFCRELCONTAINEDINSPATIALSTRUCTURE": "IfcRelContainedInSpatialStructure",
                   "IFCRELNESTS": "IfcRelNests"}
-        classes = [wanted[facet.relation]] if facet.relation in wanted else list(wanted.values())
+        classes = [cls for name, cls in wanted.items() if facet.relation in (name, None)]
         candidates = [element]
         parent = element
         while (parent := element_util.get_aggregate(parent) or element_util.get_nest(parent)) is not None:
@@ -99,8 +102,10 @@ def relations(model, element, facet):
 
 def wrong_value(old, how):
     """Something of the same kind that a sensible rule rejects."""
-    if isinstance(old, (bool, str)):
-        return not old if isinstance(old, bool) else BROKEN
+    if isinstance(old, bool):
+        return not old
+    if isinstance(old, str):  # two, because a rule may allow all plain letters, or every long text
+        return "\u00e4" if how == "too low" else BROKEN
     return -987654321 if how == "too low" else 987654321
 
 
@@ -127,6 +132,9 @@ def noticed(model, element, facet, stand_in, how):
                 return "the attribute name is a pattern"
             if facet.name == "GlobalId":
                 return "a GlobalId cannot be changed safely"
+            if how != "missing" and isinstance(getattr(element, facet.name), float):
+                if unit_util.calculate_unit_scale(model) != 1:
+                    return "the standard wants metres here, but IfcTester compares in the units of the file"
             try:
                 new = None if how == "missing" else wrong_value(getattr(element, facet.name), how)
                 undo.enter_context(changed(element, facet.name, new))
@@ -165,17 +173,50 @@ def fails_when_broken(model, element, facet, stand_in):
     return (True, None) if not notes else (None, notes[0])
 
 
+def slips(spec):
+    """What IfcTester accepts although the standard forbids it, so that the rule means something else there."""
+    def texts(value, kind="enumeration"):
+        if isinstance(value, ifctester.ids.Restriction):
+            value = value.options.get(kind, [])
+        elif kind != "enumeration":
+            return []
+        return [str(v) for v in (value if isinstance(value, list) else [value]) if v is not None]
+
+    found = set()
+    if spec.maxOccurs == 0 and spec.requirements:
+        found.add("a prohibited rule must have no requirements: IfcTester ignores them")
+    for facet in spec.applicability + spec.requirements:
+        if isinstance(facet, (ifctester.ids.Entity, ifctester.ids.PartOf)):
+            if any(name != name.upper() for name in texts(facet.name)):
+                found.add("class names must be in upper case")
+        boolean = "BOOL" in str(getattr(facet, "dataType", None)).upper()
+        if boolean and set(texts(facet.value)) - {"true", "false", "1", "0"}:
+            found.add('a boolean must be "true" or "false" in lower case: IfcTester takes "FALSE" for true')
+        patterns = [t for value in vars(facet).values() for t in texts(value, "pattern")]
+        if any(p.startswith("^") or p.endswith("$") and not p.endswith("\\$") for p in patterns):
+            found.add("^ and $ are ordinary characters in a pattern, which always has to match the whole value")
+    return sorted(found)
+
+
 def prove(ids_path, model_path, limit=5):
     try:
         rules = ifctester.ids.open(ids_path, validate=True)
     except Exception as error:
         return {"ids": ids_path, "valid_file": False, "error": str(error)[:1500]}
     model = ifcopenshell.open(model_path)
-    with contextlib.redirect_stdout(None):
-        rules.validate(model)
+    every, results, stopped = rules.specifications, [], {}
+    for spec in every:  # one by one, so that a rule that IfcTester cannot read does not hide the others
+        rules.specifications = [spec]
+        try:
+            with contextlib.redirect_stdout(None):
+                rules.validate(model)
+        except Exception as error:
+            stopped[id(spec)] = f"{type(error).__name__}: {error}"[:500]
     stand_in = model.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new())
-    results = []
-    for spec in rules.specifications:
+    for spec in every:
+        if id(spec) in stopped:
+            results.append({"specification": spec.name, "verdict": "stopped", "notes": [stopped[id(spec)]]})
+            continue
         applicable = [e for e in spec.applicable_entities if e != stand_in]
         requirements = []
         for facet in spec.requirements:
@@ -190,7 +231,13 @@ def prove(ids_path, model_path, limit=5):
             if passed:
                 entry["fails_when_broken"], entry["note"] = fails_when_broken(model, passed[0], facet, stand_in)
             requirements.append(entry)
-        if spec.maxOccurs == 0:
+        notes = slips(spec)
+        if notes:
+            verdict = "not standard"
+        elif not requirements and spec.get_usage() == "optional":
+            verdict = "toothless"
+            notes = ['optional and without requirements, so nothing can fail. Is "prohibited" meant?']
+        elif spec.maxOccurs == 0:
             verdict = "proven" if applicable else "untested"
         elif not applicable:
             verdict = "untested"
@@ -204,7 +251,7 @@ def prove(ids_path, model_path, limit=5):
             verdict = "proven"
         results.append({
             "specification": spec.name, "usage": spec.get_usage(), "result": "pass" if spec.status else "fail",
-            "applies_to": len(applicable), "verdict": verdict,
+            "applies_to": len(applicable), "verdict": verdict, "notes": notes,
             "schema_matches": spec.is_ifc_version, "requirements": requirements,
         })
     counts = {}

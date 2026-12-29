@@ -1,6 +1,6 @@
 ---
 name: ifc-create
-description: Use to build new IFC geometry with IfcOpenShell, such as a house, an office floor, a test model or a building from a description or floor plan, and to add new walls, slabs, roofs, stairs, doors, windows or rooms to an existing model. Covers units, placement, clean wall corners, openings, types, materials and colours, and checks the result by measuring it and looking at pictures of it. For questions about a model or changes to its data use the ifc skill.
+description: Use to create new IFC models or geometry, such as a house, an office floor, a test model or a building from a description or floor plan, and to add new walls, slabs, roofs, stairs, doors, windows or rooms to an existing IFC model. For questions about a model and all other changes to it use the ifc skill.
 license: MIT
 metadata:
   version: "0.2.0"
@@ -9,8 +9,7 @@ metadata:
 # Creating IFC models
 
 A generated model can open in every viewer and still be wrong: a door 24 cm wide,
-walls that overlap at each corner, an opening that cuts nothing. Work from numbers,
-measure what you built, and look at it before you say it is done.
+walls that overlap at each corner, an opening that cuts nothing.
 
 This skill is part of ifc-skills and works together with the `ifc` skill in the
 folder next to it. If that folder is missing, leave out the pictures and say so.
@@ -19,9 +18,8 @@ folder next to it. If that folder is missing, leave out the pictures and say so.
 
 Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. If
 `python -c "import ifcopenshell; print(ifcopenshell.version)"` fails, ask the user
-to run `python -m pip install "ifcopenshell>=0.8.4,<0.10" pytest` and stop.
-(`pytest` lets the check test the schema's own rules.) Keep scripts in
-`.ifc-skills/` in the project, with a `.gitignore` containing `*`.
+to run `python -m pip install "ifcopenshell>=0.8.4,<0.10" pytest` and stop. Keep
+scripts in `.ifc-skills/` in the project, with a `.gitignore` containing `*`.
 
 Write IFC4 unless the user needs something else.
 
@@ -65,11 +63,9 @@ follow the project's own area and volume units.
 
 - `project > site > building > storeys` with `aggregate.assign_object`. Rooms hang
   on their storey the same way; everything else uses `spatial.assign_container`.
-  An element without a storey is invisible in many programs.
 - The matrix is always in **world coordinates**, also on upper storeys: a chair on a
   floor at 3 m has `z = 3`. The API stores it relative to the storey by itself.
-- Set `Elevation` on every storey as well as its placement. They are two separate
-  numbers.
+- Set `Elevation` on every storey as well as its placement.
 - Moving a storey leaves its contents where they were, unless you pass
   `should_transform_children=True`.
 - One thing per element: one wall per side and storey, not one shape for the whole
@@ -111,7 +107,7 @@ Slabs need openings too, for stairs and shafts.
 ## Types, materials, colours
 
 - Make a type for everything that repeats, give the type the shape, and assign it
-  with `type.assign_type`. The file stays small and later changes are made once.
+  with `type.assign_type`.
 - Walls and slabs get a material layer set on the type. The layers must add up to
   the real thickness.
 - A colour on a material shows only on elements made of that one material. For
@@ -123,16 +119,17 @@ Slabs need openings too, for stairs and shafts.
 
 ## Adding to an existing model
 
-Read `editing.md` in the `ifc` skill first: work on a copy and propose before you
-write. Then:
+Read `editing.md` in the `ifc` skill first: work on a copy, propose before you
+write, and run `compare.py` afterwards. It must show your new elements and nothing
+else.
 
-- Use the file's units, storeys, types and materials. Look for them by name before
-  creating new ones.
+- Use the file's units, storeys, types and materials.
 - `ifcopenshell.util.representation.get_context(model, "Model", "Body", "MODEL_VIEW")`
   finds the context for shapes. Older files may have only a plain `Model` context;
   use that one.
-- After writing, run `compare.py` from the `ifc` skill. It must show your new
-  elements and nothing else.
+- `check_model.py` also reports what was there before, and files from other programs
+  often show `hollow opening` and `not in a wall` without being wrong. Run it on the
+  original as well, and act only on what is new.
 
 **IFC2X3** needs more: a user and an application before anything can be created in
 an empty file (`owner.add_person_and_organisation`, `owner.add_application`, and the
@@ -150,9 +147,7 @@ python <ifc skill folder>/scripts/snapshot.py model.ifc plan.png --view top --st
 
 The other views are `iso-back`, `north`, `south`, `east` and `west`.
 
-`check_model.py` finds wrong sizes, missing storeys and shapes, doors outside walls,
-openings that cut nothing, overlaps, duplicates, floating parts and schema errors.
-Fix the cause in the script and build again; do not patch the IFC.
+Fix the cause of a problem in the script and build again; do not patch the IFC.
 
 Then open the pictures and compare them with the design: number of doors and
 windows, which side they are on, roof direction, stairs that arrive where the hole
@@ -161,6 +156,8 @@ numbers say that it is what the user asked for.
 
 Finally read a few totals back from the file (floor area, wall area with
 `takeoff.py` from the `ifc` skill, number of elements per class) and compare them
-with your own sums from step 1. In a script of your own, keep the shape in a variable:
+with your own sums from step 1.
+
+In a script of your own, keep the shape in a variable:
 `shape = create_shape(settings, element)`, then `shape.geometry`. In one line it fails
 on 0.8.

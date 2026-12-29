@@ -50,7 +50,7 @@ def test_manifests():
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_guides_stay_short(path):
     lines = len(path.read_text(encoding="utf-8").splitlines())
-    assert lines < (500 if path.name == "SKILL.md" else 100)
+    assert lines < (400 if path.name == "SKILL.md" else 100)
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")

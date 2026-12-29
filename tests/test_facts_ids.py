@@ -7,11 +7,13 @@ import sys
 import pytest
 from common import SKILLS, VERSION, build, house_file
 from ifctester import ids
-from ifctester.ids import Attribute, Entity, Property, Restriction
+from ifctester.ids import Attribute, Entity, PartOf, Property, Restriction
 
 import ifcopenshell
+import ifcopenshell.api.group
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
+import ifcopenshell.api.system
 import ifcopenshell.api.type
 import ifcopenshell.api.unit
 import ifcopenshell.util.element as element_util
@@ -68,13 +70,18 @@ def test_class_names_have_no_subclasses():
 
 def test_ifc2x3_elements_match_by_the_class_of_their_type():
     model, facts = build("IFC2X3")
-    ducts = lambda: check([Entity("IFCDUCTSEGMENT")], [], "optional", model=model, version="IFC2X3")[1]
+    count = lambda *names: check(
+        [Entity(names[0] if len(names) == 1 else Restriction(options={"enumeration": list(names)}))],
+        [], "optional", model=model, version="IFC2X3",
+    )[1]
+    ducts = lambda: count("IFCDUCTSEGMENT")
     assert check([Entity("IFCFLOWSEGMENT")], [], model=model, version="IFC2X3")[1] == 2 and ducts() == 0
     kind = api.root.create_entity(
         model, ifc_class="IfcDuctSegmentType", name="Round 200", predefined_type="RIGIDSEGMENT"
     )
     api.type.assign_type(model, related_objects=[model.by_guid(facts["guids"]["duct1"])], relating_type=kind)
     assert ducts() == 1
+    assert count("IFCDUCTSEGMENT", "IFCSLAB") - count("IFCSLAB") == (0 if VERSION < (0, 9, 0) else 1), "in a list"
     api.root.reassign_class(model, product=model.by_guid(facts["guids"]["south"]), ifc_class="IfcWallStandardCase")
     walls = check([Entity("IFCWALL")], [], model=model, version="IFC2X3")[1]
     assert walls == (2 if VERSION < (0, 9, 0) else 9), "0.9 applies this to every class"
@@ -130,6 +137,76 @@ def test_patterns_match_the_whole_value():
     rated = [Entity("IFCWALL"), rating()]
     fits = lambda pattern: check(rated, [rating(value=Restriction(options={"pattern": pattern}))])[0]
     assert fits("F9") is False and fits("F[0-9]+") is True and fits("F90|F60") is True
+    assert fits("^F[0-9]+$") is (VERSION < (0, 9, 0)), "the standard, and 0.9, look for a real ^ and $"
+    assert fits(["F90", "F60", "F30"]) is False, "all patterns have to match, not one of them"
+
+
+def test_booleans_are_text_in_lower_case():
+    model, _ = build(bare=True)
+    outside = lambda value: Property("Pset_WallCommon", "IsExternal", dataType="IFCBOOLEAN", value=value)
+    found = lambda value: check([Entity("IFCWALL"), outside(value)], [], "optional", model=model)[1]
+    assert found("false") == 1 and found("FALSE") == found("False") == found("true") == 8, "FALSE finds what is true"
+
+
+def one_wall(*more_units, schema="IFC4"):
+    model = ifcopenshell.file(schema=schema)
+    api.root.create_entity(model, ifc_class="IfcProject", name="P")
+    millimetres = api.unit.add_si_unit(model, unit_type="LENGTHUNIT", prefix="MILLI")
+    api.unit.assign_unit(model, units=[millimetres, *(add(model) for add in more_units)])
+    return model, api.root.create_entity(model, ifc_class="IfcWall", name="W")
+
+
+def test_weights_and_flow_rates_are_not_compared_in_si_units():
+    def litres_per_second(model):
+        part = lambda *unit, exponent: model.create_entity(
+            "IfcDerivedUnitElement", model.create_entity("IfcSIUnit", None, *unit), exponent
+        )
+        parts = [part("VOLUMEUNIT", "DECI", "CUBIC_METRE", exponent=1), part("TIMEUNIT", None, "SECOND", exponent=-1)]
+        return model.create_entity("IfcDerivedUnit", parts, "VOLUMETRICFLOWRATEUNIT")
+
+    kilogram = lambda model: api.unit.add_si_unit(model, unit_type="MASSUNIT", prefix="KILO")
+    model, wall = one_wall(kilogram, litres_per_second)
+    quantities = api.pset.add_qto(model, product=wall, name="Qto_WallBaseQuantities")
+    api.pset.edit_qto(model, qto=quantities, properties={"GrossWeight": 500.0})
+    own = api.pset.add_pset(model, product=wall, name="Air")
+    api.pset.edit_pset(model, pset=own, properties={"Flow": model.create_entity("IfcVolumetricFlowRateMeasure", 80.0)})
+
+    def between(low, high, **names):
+        limits = Restriction(options={"minInclusive": str(low), "maxInclusive": str(high)}, base="double")
+        return check([Entity("IFCWALL")], [Property(value=limits, **names)], model=model)[0]
+
+    weight = {"propertySet": "Qto_WallBaseQuantities", "baseName": "GrossWeight", "dataType": "IFCMASSMEASURE"}
+    assert between(499, 501, **weight) is False and between(499e3, 501e3, **weight) is True, "grams"
+    flow = {"propertySet": "Air", "baseName": "Flow", "dataType": "IFCVOLUMETRICFLOWRATEMEASURE"}
+    assert between(0.079, 0.081, **flow) is False and between(79, 81, **flow) is True, "litres per second"
+
+
+def test_only_the_first_group_of_an_element_counts():
+    in_a_system = [PartOf(name="IFCDISTRIBUTIONSYSTEM", relation="IFCRELASSIGNSTOGROUP")]
+    model, wall = one_wall()
+    duct = api.root.create_entity(model, ifc_class="IfcDuctSegment", name="D")
+    lot = api.group.add_group(model, name="Lot 1")
+    api.group.assign_group(model, products=[duct], group=lot)
+    api.system.assign_system(model, products=[duct], system=api.system.add_system(model, "IfcDistributionSystem"))
+    assert check([Entity("IFCDUCTSEGMENT")], in_a_system, model=model)[2] == ["D"]
+    api.group.unassign_group(model, products=[duct], group=lot)
+    assert check([Entity("IFCDUCTSEGMENT")], in_a_system, model=model)[0] is True
+
+
+def test_an_optional_attribute_that_is_not_set_fails():
+    model, wall = one_wall()
+    rule = [Attribute("Description", "checked", cardinality="optional")]
+    assert wall.Description is None and check([Entity("IFCWALL")], rule, model=model)[2] == ["W"]
+    wall.Description = "checked"
+    assert check([Entity("IFCWALL")], rule, model=model)[0] is True
+
+
+def test_material_properties_stop_the_check_in_ifc2x3():
+    model, _ = build("IFC2X3", bare=True)
+    red = model.create_entity("IfcPropertySingleValue", "Colour", None, model.create_entity("IfcLabel", "red"))
+    model.create_entity("IfcExtendedMaterialProperties", model.by_type("IfcMaterial")[0], [red], Name="Look")
+    with pytest.raises(AttributeError):
+        check([Entity("IFCMATERIAL")], [Property("Look", "Colour", dataType="IFCLABEL")], model=model, version="IFC2X3")
 
 
 def test_ifc_version_is_ignored_unless_asked():

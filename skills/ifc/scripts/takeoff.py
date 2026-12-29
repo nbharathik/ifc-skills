@@ -34,6 +34,7 @@ FAST = {  # what the faster geometry engine draws right
     "IfcExtrudedAreaSolid", "IfcFacetedBrep", "IfcTriangulatedFaceSet", "IfcPolygonalFaceSet",
     "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel",
 }
+SOLIDS = ("IfcSolidModel", "IfcBooleanResult", "IfcCsgPrimitive3D", "IfcTessellatedFaceSet", "IfcConnectedFaceSet")
 KINDS = {
     "IfcQuantityLength": "LENGTHUNIT", "IfcQuantityArea": "AREAUNIT",
     "IfcQuantityVolume": "VOLUMEUNIT", "IfcQuantityWeight": "MASSUNIT",
@@ -225,8 +226,14 @@ def shapes(model, elements, settings):
             default += [element for element in fast if element.id() not in drawn]
 
 
+def incomplete(model, element, geometry):
+    """Whether a solid is missing. On 0.9 the default engine can lose some of them while it cuts an opening."""
+    lost = {i for r in body(element) for i in solid_ids(r.Items)} - set(geometry.item_ids)
+    return any(model.by_id(i).is_a(kind) for i in lost for kind in SOLIDS)
+
+
 def measure(model, elements, quantities, metres):
-    """Entity id -> Shape in metres, with openings cut. OPEN stands for a surface that is not closed."""
+    """Entity id -> Shape in metres, with openings cut. OPEN stands for a surface that is not closed or not complete."""
     found = {}
     settings = ifcopenshell.geom.settings()
     settings.set("circle-segments", 64)  # with the default, round shapes come out up to 4 % too small
@@ -238,7 +245,7 @@ def measure(model, elements, quantities, metres):
             vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
             corners = vertices[faces] - vertices.mean(0)
             normals, volume = enclosed(faces, corners)
-            if volume is None:
+            if volume is None or incomplete(model, element, geometry):
                 found[shape.id] = OPEN
             else:
                 surface = np.linalg.norm(normals, axis=1).sum()
@@ -318,7 +325,8 @@ def takeoff(path, ifc_class, by="type"):
     sources, methods, missing = collections.Counter(), collections.Counter(), collections.Counter()
     for element in counted:
         numbers, shape = quantities[element.id()], shapes.get(element.id())
-        type_, storey = element_util.get_type(element), element_util.get_container(element)
+        type_ = element_util.get_type(element)
+        storey = element_util.get_container(element, ifc_class="IfcBuildingStorey")  # not the room of a chair
         row = {
             "GlobalId": element.GlobalId, "class": element.is_a(), "name": element.Name,
             "type": type_.Name if type_ else "no type", "storey": storey.Name if storey else "no storey",
@@ -379,7 +387,7 @@ def takeoff(path, ifc_class, by="type"):
     if missing["shape"]:
         notes.append(f"{missing['shape']} of {len(rows)} elements have no shape to measure")
     if missing["solid"]:
-        notes.append(f"{missing['solid']} shapes are not closed, so they have no volume: none is counted for them")
+        notes.append(f"{missing['solid']} shapes are not closed or not complete, so no volume is counted for them")
     if missing["area"]:
         notes.append(f"no area for {missing['area']} elements: not flat, and the file gives no thickness that fits")
     twice = sum(n for n in collections.Counter(r["GlobalId"] for r in rows).values() if n > 1)
@@ -395,6 +403,13 @@ def takeoff(path, ifc_class, by="type"):
     }
 
 
+def results(path):
+    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
+        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    return path
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -402,7 +417,7 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("ifc_class")
     parser.add_argument("--by", choices=("type", "storey", "material"), default="type")
-    parser.add_argument("--out", help="write one row per element to this CSV file")
+    parser.add_argument("--out", type=results, help="write one row per element to this CSV file")
     parser.add_argument("--limit", type=int, default=20, help="how many groups to print")
     args = parser.parse_args()
     table, report = takeoff(args.model, args.ifc_class, args.by)

@@ -26,6 +26,8 @@ import json
 import os
 import re
 import sys
+import unicodedata
+import uuid
 
 import ifcopenshell
 import ifcopenshell.api.georeference
@@ -38,15 +40,19 @@ GROUPS = ("people", "organisations", "addresses", "location", "project", "texts"
 PLACE = {"IfcSite": ("RefLatitude", "RefLongitude", "RefElevation", "LandTitleNumber"),
          "IfcBuilding": ("ElevationOfRefHeight", "ElevationOfTerrain")}
 TEXTS = (  # removed from any text; with a group, only the group is
-    ("e-mail", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
-    ("file path", re.compile(r"(?:[A-Za-z]:\\|\\\\[\w.$-]+\\|/(?:Users|home|Volumes|mnt|media)/)[^'\"<>|]*")),
-    ("phone", re.compile(r"\+\d[\d ()/.-]{7,}\d")),
-    ("phone", re.compile(r"\b(?:tel|fon|phone|telefon|telefax|fax|mobile?|handy)\b[ .:]*"
+    ("e-mail", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")),  # not the spacing of bars, 12@12.5
+    ("file path", re.compile(r"(?:(?<!\w)[A-Za-z]:[\\/](?!/)|\\\\[\w.$-]+\\|(?<!\w)/(?:Users|home|Volumes|mnt|media)/)"
+                             r"[^'\"<>|]*")),
+    ("phone", re.compile(r"\+(?!\d{1,3}\.\d{1,3}(?![\d.]| ?\d{4}))\d[\d ()/.-]{7,}\d")),  # not a level, +3.50 (115.20)
+    ("phone", re.compile(r"\b(?:tel|fon|phone|telefon|telefax|fax|handy|mobile?(?=[ .:]*\(?0))\b[ .:]*"
                          r"(\(?\d[\d ()/.-]{4,}\d)", re.I)),
 )
 LOCAL_PHONE = re.compile(r"(?<![\w.,+/-])\(?0\d{1,5}\)?[ /-]{1,3}\d[\d /-]{4,}\d(?!\w)|"
                          r"(?<![\w-])\(?\d{3}\)?[ -]\d{3}-\d{4}(?![\w-])")
 DATE = re.compile(r"\d{1,4}[-/ ]\d{1,2}[-/ ]\d{1,4}")
+GUID = re.compile(r"(?<![\w$])[0-3][\w$]{21}(?![\w$])|"  # an element id as IFC writes it, or as a UUID
+                  r"(?<!\w)[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?!\w)", re.I | re.A)
+SHAPE_NAMES = ("ContextIdentifier", "ContextType", "RepresentationIdentifier", "RepresentationType")  # fixed words
 URL = re.compile(r"https?://[^\s'\"<>]+|\bwww\.[\w-]+\.[^\s'\"<>]+")
 VALUES = ("NominalValue", "EnumerationValues", "ListValues", "DefiningValues", "DefinedValues",
           "UpperBoundValue", "LowerBoundValue", "SetPointValue")
@@ -76,13 +82,34 @@ COMMON = set(  # words of a name that say nothing on their own
     "modell".split("|"))
 ORDINARY = GENERIC | COMMON
 Slot = collections.namedtuple("Slot", "entity index part value attribute property")
-NOT_LISTED = ("Names of storeys, elements, types, materials, layers, systems and property sets are searched for the "
-              "removed names, but not listed. Pictures, linked files and the shapes themselves are not looked at.")
+NOT_LISTED = ("All other text is searched for the removed names, but not listed: names of storeys, elements, types, "
+              "materials, layers, systems, tasks and classifications, tags, the file header and so on. Not looked at: "
+              "numbers in quantities and in properties with a neutral name, dates, pictures, linked files and the "
+              "shapes themselves.")
 
 
 def plain(text):
     """'ClientName', 'client_name' and 'Client  name' all read as 'client name'."""
     return re.sub(r"[\W_]+", " ", re.sub(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])", " ", text or "")).strip().casefold()
+
+
+def fold(text):
+    """'Müller', 'Mueller' and 'MÜLLER' are one name, and so are 'Groß' and 'GROSS'."""
+    text = unicodedata.normalize("NFC", text).casefold()
+    return text.translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"}))
+
+
+def spelled(term):
+    """A pattern that finds a name in every spelling."""
+    pattern = re.escape(fold(term.strip()))
+    for two, one in (("ae", "ä"), ("oe", "ö"), ("ue", "ü"), ("ss", "ß")):
+        pattern = pattern.replace(two, f"(?:{two}|{one})")
+    return f"(?i:{pattern})"
+
+
+def words(*patterns):
+    """Whole words only. An underscore ends a word, as in 'Mueller_Wand_24'."""
+    return re.compile(rf"(?<![^\W_])(?:{'|'.join(patterns)})(?![^\W_])")
 
 
 def generic(value):
@@ -109,7 +136,7 @@ def slots(model):
     for cls in model.types():
         free = [(index, attribute.name())
                 for index, attribute in enumerate(schema.declaration_by_name(cls).all_attributes())
-                if attribute.name() != "GlobalId"
+                if attribute.name() not in ("GlobalId", *SHAPE_NAMES)
                 and any(kind in str(attribute.type_of_attribute()) for kind in ("<string", "<select"))]
         entities = model.by_type(cls, include_subtypes=False) if free else ()
         has_values = bool(entities) and entities[0].is_a("IfcProperty")
@@ -210,13 +237,7 @@ def long_number(value):
 def tells(where):
     """Phase, type, status, date and country go from their own field; elsewhere they are ordinary words."""
     return not where.endswith((".Phase", ".ObjectType", ".Country", "Titles", "header.name")) and not re.search(
-        r"status|date|datum|phase|description|beschreibung$", plain(where.split(".")[-1]))
-
-
-def spellings(value):
-    """'Müller' is also written 'Mueller', above all in login names."""
-    return {value, value.translate(str.maketrans(
-        {"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"}))}
+        r"status|date|datum|phase|description|beschreibung$|typ$|type$|art$", plain(where.split(".")[-1]))
 
 
 def hunt(values, software):
@@ -224,15 +245,16 @@ def hunt(values, software):
     plain numbers, ordinary words, names of the software, and the single words of a longer name."""
     replace, look = set(), set()
     for value in {str(v).strip() for v in values if not generic(v)}:
-        words = {w for w in plain(value).split() if len(w) > 1 and not w.isdigit()}
+        single = {w for w in plain(value).split() if len(w) > 1 and not w.isdigit()}
         number = re.fullmatch(r"[+-]?[\d ]+(?:[.,]\d+)?", value)
-        if (len(value) >= 4 and not number and not (words and words <= ORDINARY)
-                and not any(word(value).search(name) for name in software)):
-            replace |= spellings(value)
+        if (len(value) >= 4 and not number and not (single and single <= ORDINARY)
+                and not any(words(spelled(value)).search(name) for name in software)):
+            replace.add(value)
         elif long_number(value) if number else re.search(r"[^\W\d_]{2}", value):
             look.add(value)
         parts = re.findall(r"[^\W\d_]{3,}", TEXTS[0][1].sub("", URL.sub("", value)))
-        look |= {w for w in parts if len(parts) > 1 and w[0].isupper() and w.casefold() not in ORDINARY}
+        look |= {w for w in parts if len(parts) > 1 and (w[0].isupper() or value.islower())
+                 and w.casefold() not in ORDINARY}
     return replace, sorted(look - replace)
 
 
@@ -309,9 +331,9 @@ def to_decide(model, look=()):
                 ask["properties that sound personal"][f"{name} = {value}"] += 1
             elif slot.entity.id() in central and (isinstance(value, str) or long_number(value)):
                 ask["other values on the project, site and building"][f"{name} = {value}"] += 1
-            elif isinstance(value, str) and re.search(r"[^\W\d_]{2}", value):
+            elif isinstance(value, str) and (re.search(r"[^\W\d_]{2}", value) or long_number(value)):
                 others.add(name or "(no name)")
-        elif slot.attribute.endswith((".Description", ".Literal")) and value.strip():
+        elif slot.attribute.endswith((".Description", ".Specification", ".Literal")) and value.strip():
             if slot.attribute.endswith(".Literal"):
                 ask["texts drawn in the model"][value] += 1
             elif not slot.attribute.startswith(("IfcRel", "IfcQuantity", "IfcPhysical", "IfcDistributionPort")):
@@ -321,10 +343,9 @@ def to_decide(model, look=()):
     for name in programs(model):
         del texts[name]
     named = collections.defaultdict(collections.Counter)
-    clue = "|".join(re.escape(w) if len(w) < 4 else f"(?i:{re.escape(w)})" for w in look)
-    clue = re.compile(rf"(?<!\w)(?:{clue})(?!\w)")
+    clue = words(*(re.escape(w) if len(w) < 4 else spelled(w) for w in look))
     for text, times in texts.items():
-        for hit in {m[0].casefold() for m in clue.finditer(text)} if look else ():
+        for hit in {fold(m[0]) for m in clue.finditer(text)} if look else ():
             named[hit][text] += times
         for number in local_phones(text):
             ask["numbers that look like a local phone number"][number] += times
@@ -346,10 +367,10 @@ def to_decide(model, look=()):
         ask["the shapes themselves sit at map coordinates"][f"up to {far:,.0f} m from the origin"] += 1
     result = {label: counted(values) for label, values in ask.items()}
     if named:
-        words = sorted(named, key=lambda w: -sum(named[w].values()))
+        often = sorted(named, key=lambda w: -sum(named[w].values()))
         result["parts of removed names in other texts"] = {"different_values": len(named), "most_common": [
             {"value": w, "times": sum(named[w].values()), "for_example": [t[:120] for t, _ in named[w].most_common(3)]}
-            for w in words]}
+            for w in often]}
     return result, sorted(others)
 
 
@@ -365,8 +386,18 @@ def farthest_point(model):
     return max((abs(c) for p in points() for c in p), default=0.0) * unit_util.calculate_unit_scale(model)
 
 
-def word(term):
-    return re.compile(r"(?<!\w)" + re.escape(term.strip()) + r"(?!\w)", re.I)
+def exchanged(text, ids):
+    """A text with the new ids in place of the old ones. ArchiCAD writes them as a UUID into the tag and a property,
+    Revit writes two at a time into the name of a connection."""
+    def new(match):
+        old = match[0]
+        if len(old) == 22:
+            return ids.get(old, old)
+        short = ifcopenshell.guid.compress(old.replace("-", "").lower())
+        fresh = str(uuid.UUID(ifcopenshell.guid.expand(ids[short]))) if short in ids else old
+        return fresh.upper() if old.isupper() else fresh
+
+    return GUID.sub(new, text) if len(text) >= 22 else text
 
 
 def wash(model, terms=(), properties=(), keep=()):
@@ -431,16 +462,14 @@ def wash(model, terms=(), properties=(), keep=()):
     swaps, asked, term_of = dict.fromkeys(replace, "removed"), dict.fromkeys(wanted.values(), 0), {}
     for term in terms:
         old, _, new = (part.strip() for part in term.partition("="))
-        gone_with_field = [v for items in found.values() for _, v in items if word(old).search(str(v))]
+        gone_with_field = [v for items in found.values() for _, v in items if words(spelled(old)).search(str(v))]
         asked[f"--term {old}"] = len(gone_with_field)
-        for spelling in spellings(old):
-            swaps[spelling] = new or "removed"
-            term_of[spelling.casefold()] = f"--term {old}"
-            if new == old:  # leave this word alone
-                del swaps[spelling]
-    news = {old.casefold(): new for old, new in swaps.items()}
-    names = "|".join(map(re.escape, sorted(swaps, key=len, reverse=True)))
-    names = re.compile(rf"(?<!\w)(?:{names})(?!\w)", re.I)
+        term_of[fold(old)] = f"--term {old}"
+        swaps = {name: text for name, text in swaps.items() if fold(name) != fold(old)}
+        if new != old:  # the same word on both sides leaves it alone
+            swaps[old] = new or "removed"
+    news = {fold(old): new for old, new in swaps.items()}
+    names = words(*map(spelled, sorted(swaps, key=len, reverse=True)))
     elsewhere = collections.Counter()
 
     @functools.lru_cache(maxsize=None)
@@ -449,14 +478,14 @@ def wash(model, terms=(), properties=(), keep=()):
         for _, pattern in TEXTS if "texts" not in keep else ():
             text = pattern.sub(lambda m, g=1 if pattern.groups else 0: m[0].replace(m[g], "removed"), text)
         replaced = [m[0] for m in names.finditer(text)] if swaps else []
-        return names.sub(lambda m: news.get(m[0].casefold(), "removed"), text) if replaced else text, replaced
+        return names.sub(lambda m: news.get(fold(m[0]), "removed"), text) if replaced else text, replaced
 
     def change(text):
         text, replaced = washed(text)
         for name in replaced:
             elsewhere[name] += 1
-            if name.casefold() in term_of:
-                asked[term_of[name.casefold()]] += 1
+            if fold(name) in term_of:
+                asked[term_of[fold(name)]] += 1
         return text
 
     writes = []
@@ -493,8 +522,8 @@ def scan(path):
 
 
 def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
-    if os.path.abspath(path) == os.path.abspath(output):
-        raise SystemExit("Write to a new file; the original must stay as it is.")
+    if not output.lower().endswith(".ifc") or os.path.exists(output) and os.path.samefile(path, output):
+        raise SystemExit("Write the clean model to a new .ifc file; the original must stay as it is.")
     unknown = set(keep) - set(GROUPS)
     if unknown:
         raise SystemExit(f"Unknown group {sorted(unknown)}. Groups: {', '.join(GROUPS)}")
@@ -511,16 +540,16 @@ def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
         for root in by_type(model, "IfcRoot"):
             fresh = ifcopenshell.guid.new()
             ids[root.GlobalId], root.GlobalId = fresh, fresh
-        for slot in [s for s in slots(model) if s.value in ids]:  # some programs also write the id into a property
-            put(model, slot, ids[slot.value])
+        for slot in [s for s in slots(model) if isinstance(s.value, str) and exchanged(s.value, ids) != s.value]:
+            put(model, slot, exchanged(slot.value, ids))
     model.write(output)
     if ids:
         with open(output + ".ids.json", "w", encoding="utf-8") as f:
             json.dump(ids, f, indent=0)
 
     # The proof: read the written file and look for everything that should be gone.
-    stays = {new.casefold() for new in swaps.values()}
-    gone = {v for v in {*swaps, *(v for _, v in found.get("texts", ()))} if v.strip() and v.casefold() not in stays}
+    stays = {fold(new) for new in swaps.values()}
+    gone = {v for v in {*swaps, *(v for _, v in found.get("texts", ()))} if v.strip() and fold(v) not in stays}
     check = ifcopenshell.open(output)
     strings = collections.defaultdict(set)
     for slot in slots(check):
@@ -531,16 +560,18 @@ def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
     with open(output, encoding="utf-8", errors="replace") as f:  # undo the encoding of umlauts and the like
         raw = re.sub(r"\\X2\\((?:[0-9A-F]{4})+)\\X0\\",
                      lambda m: bytes.fromhex(m.group(1)).decode("utf-16-be", "replace"), f.read())
-    everything = "\n".join([raw, *strings]).casefold()
-    still, inside = {text: sorted(where)[:5] for text, where in strings.items() if text in ids}, {}
-    for value in sorted(v for v in gone if v.casefold() in everything):
-        spots = collections.defaultdict(set)
+    # Not a name: part of an id, or a fixed word such as "Axis" that says what a shape is for.
+    raw = re.sub(r"IFC\w*REPRESENTATION\w*\([^;]*;", "", GUID.sub("", raw))
+    everything, folded = fold("\n".join([raw, *strings])), {text: fold(text) for text in strings}
+    still, inside = {t: sorted(where)[:5] for t, where in strings.items() if ids and exchanged(t, ids) != t}, {}
+    for value in sorted(v for v in {*gone, *look} if fold(v) in everything):
+        whole, spots = words(spelled(value)), collections.defaultdict(set)
         for text, where in strings.items():
-            if value.casefold() in text.casefold():
-                spots[bool(word(value).search(text))] |= where
-        if spots[True] or not spots[False]:
+            if fold(value) in folded[text]:
+                spots[bool(whole.search(text))] |= where
+        if value in gone and (spots[True] or not spots[False] and whole.search(raw)):
             still[value] = sorted(spots[True])[:5] or ["somewhere in the raw text"]
-        elif len(value) >= 5:
+        elif spots[False] and re.search(r"[^\W\d_]", value) and len(value) >= 5:
             inside[value] = sorted(spots[False])[:5]
     decide, others = to_decide(check, look)
     result = f"{'NOT CLEAN: ' if still else ''}{len(still)} of {len(gone)} removed values are still in the new file."
@@ -553,7 +584,7 @@ def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
     return {
         "written": output, "result": result,
         "removed": {group: len(items) for group, items in found.items()},
-        "also_replaced_elsewhere": dict(elsewhere.most_common(20)), "your_options": asked,
+        "also_replaced_elsewhere": dict(elsewhere.most_common()), "your_options": asked,
         "still_present": still, "inside_longer_words": inside,
         "kept": sorted(keep), "ids_file": output + ".ids.json" if ids else None,
         "before": before,
@@ -586,6 +617,13 @@ def private(path):
     return path
 
 
+def results(path):
+    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
+        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    return path
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -601,7 +639,7 @@ if __name__ == "__main__":
     wipe.add_argument("--keep", default="")
     wipe.add_argument("--new-ids", action="store_true")
     for each in (look, wipe):
-        each.add_argument("--out")
+        each.add_argument("--out", type=results)
     args = parser.parse_args()
     out = private(args.out) if args.out else None
     if args.command == "scan":

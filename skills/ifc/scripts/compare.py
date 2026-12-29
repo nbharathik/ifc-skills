@@ -489,13 +489,20 @@ def compare(old_path, new_path, geometry=True):
     }
 
 
+def results(path):
+    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
+        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    return path
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("old")
     parser.add_argument("new")
-    parser.add_argument("--out", help="write every change to this JSON file")
+    parser.add_argument("--out", type=results, help="write every change to this JSON file")
     parser.add_argument("--no-geometry", action="store_true", help="faster; misses changed shapes and openings")
     parser.add_argument("--limit", type=int, default=10, help="how many of each kind to print")
     args = parser.parse_args()

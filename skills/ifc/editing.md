@@ -1,16 +1,11 @@
 # Editing IFC models
 
 Part of the `ifc` skill. Read this whole file before the first write to any
-model, and follow it.
+model, and follow it. A careless write opens cleanly in every viewer and is quietly
+wrong.
 
-An IFC is a graph with references in both directions. A careless write produces
-a file that opens cleanly in every viewer and is quietly wrong: the wrong
-quantity in a tender, or a fire rating on the wrong side of a type and
-occurrence split.
-
-**The gate.** Edit only when the user asks for a change in this conversation.
-"How many walls lack a fire rating?" is a question; "add F30 to them" is a
-request. When unsure, treat it as a question.
+Edit only when the user asks for a change in this conversation (`SKILL.md`, *Editing
+a model*).
 
 **The procedure:**
 
@@ -21,8 +16,7 @@ request. When unsure, treat it as a question.
    change, how many already hold the value, and before and after for a sample.
    Show that, then wait.
 3. **Apply** with `APPLY = True`, through `ifcopenshell.api`, never raw
-   `create_entity`. The API keeps owner history, inverse relationships and
-   GlobalIds consistent.
+   `create_entity`.
 4. **Save atomically**: write to a temp `.ifc` in the same folder, then
    `os.replace` it onto the target. A viewer that reloads on change must never
    see half a file.
@@ -48,7 +42,6 @@ request. When unsure, treat it as a question.
   set such as `Pset_AgentAuthored`, with source, method and date.
 - Write values in the declared units: divide SI values by `si_factor` of the unit
   (`SKILL.md`, *Quantities and units*).
-- Confirm names with a lookup before writing them to a thousand elements.
 
 **The API.** Its modules mirror IFC's domains, and you call
 `ifcopenshell.api.<module>.<action>(model, ...)`:
@@ -86,6 +79,4 @@ Check signatures before use; they change between releases.
 - `model.write("x.ifczip")` can delete a file called `x.ifc` in the same folder. Zip
   a finished file as shown in `cleaning.md`.
 
-If an apply run fails halfway, start again from the copy on disk. Fast mode does
-that by itself: after a script that changed the model, the next command reads the
-file again.
+If an apply run fails halfway, start again from the copy on disk.

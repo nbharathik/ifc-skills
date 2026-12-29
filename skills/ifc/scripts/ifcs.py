@@ -7,8 +7,9 @@ HERE = Path.cwd() / ".ifc-skills"  # the project's scratch folder, wherever this
 SESSION, LOG, IDLE = HERE / "session.json", HERE / "ifcs.log", 30 * 60
 
 def stamp(path):
+    """The state of the file, and of this program: a server that an older version started is not used again."""
     try:
-        return [os.stat(path).st_mtime_ns, os.stat(path).st_size]
+        return [os.stat(path).st_mtime_ns, os.stat(path).st_size, 2]
     except OSError:
         return None
 
@@ -40,6 +41,11 @@ def ping(s):
     """Whether the server is there. If it is busy with another script, this waits until that has ended."""
     return bool(s) and request(s, {"op": "ping"}).get("ok") is True
 
+def logged(start=0):
+    with contextlib.suppress(OSError):
+        return LOG.read_bytes()[start:]
+    return b""
+
 def forget():
     with contextlib.suppress(OSError):  # Windows: a reader may hold it for a moment
         SESSION.unlink(missing_ok=True)
@@ -64,6 +70,9 @@ def serve(path):
     import ifcopenshell
     before, start = stamp(path), time.time()
     base = {"model": ifcopenshell.open(path), "IFC_PATH": path}
+    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    if lost:
+        sys.exit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     base["LOAD_SECONDS"] = round(time.time() - start, 2)
     server, token = socket.create_server(("127.0.0.1", 0)), secrets.token_urlsafe(24)
     server.settimeout(IDLE)
@@ -93,7 +102,7 @@ def serve(path):
             if not hmac.compare_digest(str(req.get("token")).encode(), token.encode()):
                 reply = {"ok": False, "error": "unauthorized"}
             elif req.get("op") == "exec":
-                out, watch, done, script = io.StringIO(), Watch(), threading.Event(), req["name"]
+                out, watch, done, script, start = io.StringIO(), Watch(), threading.Event(), req["name"], len(logged())
                 base["model"].transaction = watch
                 threading.Thread(target=end_with, args=(conn, done), daemon=True).start()
                 os.chdir(HERE.parent)  # the last script may have gone elsewhere
@@ -104,7 +113,8 @@ def serve(path):
                 except BaseException as error:
                     if not isinstance(error, SystemExit) or error.code:
                         reply.update(ok=False, traceback=traceback.format_exc())
-                reply["output"] = out.getvalue()
+                # What other programs print that the script has started goes to the log.
+                reply["output"] = out.getvalue() + logged(start).decode("utf-8", "replace")
                 done.set()
                 for name, module in list(sys.modules.items()):  # a helper file may be corrected before the next script
                     if name != "__main__" and str(getattr(module, "__file__", "")).startswith(str(HERE)):

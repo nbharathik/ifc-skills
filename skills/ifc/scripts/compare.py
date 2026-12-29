@@ -566,13 +566,18 @@ def compare(old_path, new_path, geometry=True):
 
 
 def load(path):
-    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    """The model. IfcOpenShell also opens a file that was cut off or damaged, and leaves out what it cannot read."""
     if path.lower().endswith(".ifc"):
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - 100_000))
             if b"END-ISO-10303-21" not in f.read():
                 raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
-    return ifcopenshell.open(path)
+    ifcopenshell.get_log()  # reading the log empties it
+    model = ifcopenshell.open(path)
+    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    if lost:
+        raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
+    return model
 
 
 def results(path):

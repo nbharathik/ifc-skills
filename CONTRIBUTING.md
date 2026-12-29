@@ -11,15 +11,14 @@ see it.
 | `main` | the skills, as people install them |
 | `dev` | the same, plus `tests/` and `evals/` |
 
-Work on `dev`, and open pull requests against `dev`.
+Work on `dev`, and open pull requests against `dev`. `main` changes only with a release.
 
 ## Where things belong
 
 | file | loaded |
 |---|---|
-| `skills/ifc/SKILL.md` | for every IFC question; keep it under 500 lines |
+| `skills/ifc/SKILL.md` | for every IFC question; keep it under 400 lines |
 | `skills/ifc/editing.md` | before any change |
-| `skills/ifc/viewer.md` | only when the IFC Viewer is connected |
 | the other guides in `skills/ifc/` | for one job each; keep them under 100 lines |
 | `skills/ifc/scripts/ifcs.py` | copied into the user's project for fast mode |
 | `skills/ifc-create/`, `ifc-ids/`, `ifc-anonymise/` | on their own, for bigger jobs |
@@ -46,9 +45,10 @@ only when someone would ask for it without thinking of the `ifc` skill.
 
 1. Run the tests, as described in
    [`tests/README.md`](https://github.com/nbharathik/ifc-skills/blob/dev/tests/README.md).
-2. Try the skills next to an `.ifc` file and ask a few real questions. For Claude Code,
-   run `claude --plugin-dir path/to/ifc-skills` in the folder with the model;
-   `/reload-plugins` picks up your edits. Check that the answers name their method and
-   denominator.
+2. Ask a few real questions about an `.ifc` file, and check that the answers say where
+   each number came from and out of how many. For Claude Code, run
+   `claude --plugin-dir path/to/ifc-skills` in the folder with the model;
+   `/reload-plugins` picks up your edits.
 
-Never commit IFC models. Git ignores them; keep private ones in `dev/`.
+Never commit IFC models. Git ignores them, and also a folder named `dev/`, where you can
+keep private ones.

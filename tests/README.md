@@ -25,9 +25,13 @@ The models come from `tests/models.py`, which builds a small house whose numbers
 are known. **When a `test_facts` test fails after an IfcOpenShell release, the library
 has changed:** correct the sentence in the guide first, then the test.
 
-Every Monday GitHub also uses the newest IfcOpenShell, and tries the programs on a few
-public models from real software. Whether an agent gives better answers with the skills
-is a separate question; [`evals/`](../evals/README.md) measures it.
+Every run also tries the newest IfcOpenShell. If only that fails, the run still passes,
+except on Mondays: the weekly run is there to notice a change in the library, and it also
+tries the programs on a few public models from real software. GitHub switches it off after
+60 days without a commit; the *Actions* page has a button to switch it on again.
+
+Whether an agent gives better answers with the skills is a separate question;
+[`evals/`](../evals/README.md) measures it.
 
 ## Publishing a release
 
@@ -37,10 +41,16 @@ take the files straight from it.
 1. On `dev`, set the same version in every `SKILL.md` (`metadata.version`),
    `.claude-plugin/plugin.json`, `CITATION.cff` and `CHANGELOG.md`, and the date in the
    last two. A test checks that the versions match.
-2. Copy everything except `tests/` and `evals/` onto a branch that starts at `main`:
+2. Look for changes that were made on `main` and never came to `dev`, because the next
+   step undoes them. With the tag of the last release, this must print nothing:
 
    ```bash
-   git fetch origin
+   git fetch origin && git log --oneline v0.2.0..origin/main
+   ```
+
+3. Copy everything except `tests/` and `evals/` onto a branch that starts at `main`:
+
+   ```bash
    git switch -c release-0.3.0 origin/main
    git rm -rq .
    git checkout origin/dev -- . ':!tests' ':!evals'
@@ -48,5 +58,5 @@ take the files straight from it.
    git push -u origin release-0.3.0
    ```
 
-3. Open a pull request into `main`, wait for the tests, and squash and merge it.
-4. Tag it: `git fetch origin && git tag v0.3.0 origin/main && git push origin v0.3.0`.
+4. Open a pull request into `main`, wait for the tests, and squash and merge it.
+5. Tag it: `git fetch origin && git tag v0.3.0 origin/main && git push origin v0.3.0`.

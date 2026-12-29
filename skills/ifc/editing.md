@@ -37,7 +37,7 @@ a model*).
   the type, propose editing the type (it affects all its occurrences) rather
   than silently overriding occurrences.
 - Look for an existing set, material, classification or type by name before
-  creating one. Adding a set that already exists creates a duplicate.
+  creating one. Adding a material or classification twice creates a duplicate.
 - Put values the user did not state (derived or estimated) in a clearly named
   set such as `Pset_AgentAuthored`, with source, method and date.
 - Write values in the declared units: divide SI values by `si_factor` of the unit
@@ -68,6 +68,12 @@ Check signatures before use; they change between releases.
   shared set. If the set serves elements you do not want to change, call
   `pset.unshare_pset(model, products=[...], pset=...)` first, then edit the
   element's own copy.
+- `attribute.edit_attributes` and `type.assign_type` also change `PredefinedType` and
+  `ObjectType`. To change only a name or a description, write `element.Name = "..."`.
+- `type.assign_type` leaves everything else as it was: the element's own values, often a
+  U-value and layers of the old type, the thickness of a wall, and for a door or window
+  the opening and `OverallWidth`, although its shape is now that of the new type. List
+  these and ask.
 - Removing a storey or an aggregate parent orphans its children. Confirm every
   deletion and name what it orphans.
 - Let the API create GlobalIds; never copy one, and never change an existing

@@ -100,9 +100,8 @@ the texts you replaced may differ.
 - The file name often contains the project. So do the folder, the zip archive and
   the pictures that go with it.
 - With `--new-ids`, a file ending in `.ids.json` next to the copy links the new ids to
-  the old ones. It undoes the anonymisation, so never send it along: move it into
-  `.ifc-skills/`. It is the only way back to the old ids, so ask the user whether to
-  keep it, and where.
+  the old ones. It undoes the anonymisation, so never send it along. It is also the
+  only way back to the old ids: ask the user whether to keep it, and where.
 - Linked files (textures, documents, other models) are not cleaned.
 - If the shapes sit at map coordinates, deleting the georeferencing does not hide
   the place. Move the model to the origin on the copy first (`cleaning.md` in the

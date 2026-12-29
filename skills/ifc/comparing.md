@@ -46,8 +46,8 @@ as faces instead of solids (`warnings` says so, and these changes have `drawn_as
 **Do not use IfcDiff instead.** It never reports opening sizes or materials: a door
 opening 30 cm taller is "no change". With its defaults, 0.8 compares shapes only and
 0.9 shapes and attributes, so a changed property or storey is "no change" too. On 0.8
-with `container` or `aggregate`, every element is reported as changed, even between
-two identical files.
+with `container` or `aggregate`, unchanged elements are reported as changed, even
+between two identical files.
 
 **After an edit**, compare the original with the edited copy. The report must
 show the change the user asked for and nothing else. If it shows more, stop and

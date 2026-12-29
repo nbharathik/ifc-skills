@@ -153,7 +153,8 @@ def emit(obj):
   `.ifc-skills/ifcs.py`, again in each new session. Then, from the project root, run
   `python .ifc-skills/ifcs.py open model.ifc` once,
   `python .ifc-skills/ifcs.py exec .ifc-skills/<name>.py` for each script, and
-  `close` when done. If it prints `"reloaded": true` on stderr, the file changed on
+  `close` when done. A project holds one open model; opening another one replaces it.
+  If it prints `"reloaded": true` on stderr, the file changed on
   disk: tell the user and orient again. A script that changes the model must also
   save it, because fast mode reads the file again afterwards. If copying is blocked,
   run the program in place from the skill folder; if that is blocked too, stay in
@@ -171,7 +172,9 @@ text, and never answer from memory because the code failed.
 
 ## Querying a model
 
-**Orient** before answering anything, in one script: the schema; project name;
+**Orient** before answering anything, in one script: whether the file is complete (if
+its last line is not `END-ISO-10303-21;`, it was cut off: say so and stop, because
+IfcOpenShell opens it without a message and finds too little); the schema; project name;
 authoring tool and export date (`model.header.file_name`); the length, area and
 volume units with their SI scale (`unit_util.get_project_unit` and `si_factor`
 below); the storeys; and the number of physical elements, meaning `IfcElement`
@@ -295,7 +298,7 @@ number still comes from the file.
 | Nested quantities | `get_psets(el, verbose=True)` stops with a `KeyError` on them; use the plain call |
 | `SchemaError` on opening | no version reads release candidates such as IFC4X3_RC2. 0.9 also refuses IFC4X1, IFC4X2 and an IFC4X3 that is not IFC4X3_ADD2; 0.8.5 reads those. Otherwise ask for an IFC4 or IFC4X3_ADD2 export |
 | `Instance #… not found`, or numbers that make no sense | on 0.9, elements stop working when their model is gone; keep `model = ifcopenshell.open(path)` in a variable as long as you use its elements, also in helper functions |
-| Python ends without a message (exit code 139) | on 0.8, the script used an entity that was already deleted, often together with its parent |
+| Python ends without a message (exit code 139) | on 0.8, the file was cut off, or the script used an entity that was already deleted, often together with its parent |
 
 ## Looking up IFC names
 
@@ -347,8 +350,8 @@ data.
 
 The user may have the model open in the IFC Viewer extension of VS Code, Cursor or a
 similar editor. While it is connected, the folder `.ifc-skills/viewer/` exists at the
-root of the open folder. It belongs to the viewer: never create, edit or delete it
-yourself.
+root of the open folder. It belongs to the viewer: change nothing in it except as
+`viewer.md` says.
 
 Read `viewer.md` if that folder exists, or when the user wants to see something in
 the viewer. It explains how to read the user's selection ("this wall"), how to

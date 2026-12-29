@@ -7,7 +7,7 @@ import zipfile
 
 import numpy as np
 import pytest
-from common import TEMP, VERSION, build, house_file, named, quiet
+from common import SKILLS, TEMP, VERSION, build, house_file, named, quiet
 
 import ifcopenshell
 import ifcopenshell.api
@@ -15,6 +15,7 @@ import ifcopenshell.api.control
 import ifcopenshell.api.cost
 import ifcopenshell.api.georeference
 import ifcopenshell.api.pset
+import ifcopenshell.api.unit
 import ifcopenshell.geom
 import ifcopenshell.util.cost
 import ifcopenshell.util.element as element_util
@@ -94,6 +95,55 @@ def test_column_keys():
     assert values["parent.Name"] == "Ground Floor" and values["material.Name"] == "EXT-300"
     assert float(values["Qto_WallBaseQuantities.NetSideArea"]) == pytest.approx(24.9)
     assert [float(values[k]) for k in ("easting", "northing", "elevation")] == pytest.approx([312700, 5997300, 14])
+
+
+def test_materials_and_storeys_that_look_empty():
+    import ifcopenshell.util.selector as selector
+
+    model, _ = build(bare=True)
+    value = selector.get_element_value
+    pump, storey = named(model, "Heat pump"), named(model, "Ground Floor", "IfcBuildingStorey")
+    both = model.create_entity("IfcMaterialList", [api.material.add_material(model, name=n) for n in ("Steel", "Glass")])
+    model.create_entity(
+        "IfcRelAssociatesMaterial", ifcopenshell.guid.new(), RelatedObjects=[pump], RelatingMaterial=both
+    )
+    assert not value(pump, "material.Name") and value(pump, "materials.Name") == ["Steel", "Glass"]
+    room = api.root.create_entity(model, ifc_class="IfcSpace", name="Room")
+    api.aggregate.assign_object(model, products=[room], relating_object=storey)
+    assert value(room, "parent.Name") == "Ground Floor"
+    assert value(room, "storey.Name") == (None if VERSION < (0, 8, 5) else "Ground Floor")
+
+
+def test_csv_of_ifccsv():
+    import ifccsv
+
+    def lines(headers):
+        columns = ["Name", "Pset_WallCommon.IsExternal"]
+        quiet(ifccsv.IfcCsv().export, model, walls, columns, headers=headers, output=str(path), format="csv")
+        return path.read_text(encoding="utf-8").splitlines()
+
+    model, _ = build(bare=True)
+    walls, path = model.by_type("IfcWall"), TEMP / "plain.csv"
+    assert lines(["Wall", "External"])[0] == "GlobalId,Wall,External", "and no mark for Excel in front"
+    assert {line.split(",")[2] for line in lines(["Wall", "External"])[1:]} == {"YES", "NO"}
+    assert lines(["GlobalId", "Wall", "External"])[0] == "GlobalId,GlobalId,Wall", "the headings have moved"
+
+
+def test_separator_of_a_returned_sheet():
+    for first_line, expected in (
+        ("GlobalId;Name;Volume, net", ";"), ("GlobalId;Volume, net", ";"), ("GlobalId,Name", ","), ("GlobalId\tName", "\t")
+    ):
+        assert max(";,\t", key=first_line.count) == expected
+    assert 'max(";,\\t", key=first_line.count)' in (SKILLS / "ifc/exporting.md").read_text(encoding="utf-8")
+
+
+def test_the_text_no_is_written_as_true():
+    model, _ = build(bare=True)
+    wall = named(model, "Wall G South")
+    pset = api.pset.add_pset(model, product=wall, name="Pset_WallCommon")
+    api.pset.edit_pset(model, pset=pset, properties={"IsExternal": "NO", "LoadBearing": "FALSE"})
+    values = element_util.get_pset(wall, "Pset_WallCommon")
+    assert values["IsExternal"] is True and values["LoadBearing"] is True
 
 
 def test_unedited_sheet_copies_type_values_onto_elements():
@@ -232,7 +282,9 @@ def test_ifctester_writes_one_issue_per_element():
 
 
 def test_without_georeferencing_numbers_come_back_unchanged():
-    assert tuple(geolocation.auto_xyz2enh(build(bare=True)[0], 1.0, 2.0, 3.0)) == (1.0, 2.0, 3.0)
+    model, _ = build(bare=True)
+    assert tuple(geolocation.auto_xyz2enh(model, 1.0, 2.0, 3.0)) == (1.0, 2.0, 3.0)
+    assert geolocation.get_helmert_transformation_parameters(model) is None
 
 
 @pytest.mark.parametrize("unit", ["mm", "m"])
@@ -240,8 +292,32 @@ def test_known_point(unit):
     model, facts = build(unit=unit)
     k = 1000 if unit == "mm" else 1
     assert geolocation.auto_xyz2enh(model, 10.0 * k, 0, 0) == pytest.approx(facts["map_corner"], abs=1e-4)
-    assert abs(geolocation.get_grid_north(model)) == pytest.approx(30)
+    assert geolocation.get_grid_north(model) == pytest.approx(-30), "the angle in the guide is 30"
     assert geolocation.get_true_north(model) == pytest.approx(0)
+    known = geolocation.get_helmert_transformation_parameters(model)
+    assert (known.e, known.n, known.h, known.scale) == pytest.approx((312700, 5997300, 14, 1 / k))
+
+
+def test_north_is_anticlockwise_from_the_y_axis():
+    """True north 45 degrees to the left of the model's y axis."""
+    model, _ = build(bare=True)
+    (context,) = model.by_type("IfcGeometricRepresentationContext", include_subtypes=False)
+    context.TrueNorth = model.create_entity("IfcDirection", (-1.0, 1.0))
+    assert geolocation.get_true_north(model) == pytest.approx(45)
+
+
+def test_coordinate_system_in_feet():
+    import pyproj
+
+    assert "foot" in pyproj.CRS("EPSG:2263").axis_info[0].unit_name  # New York
+    model, _ = build(unit="m", bare=True)
+    foot = api.unit.add_conversion_based_unit(model, name="foot")
+    api.georeference.add_georeferencing(model)
+    api.georeference.edit_georeferencing(
+        model, projected_crs={"Name": "EPSG:2263", "MapUnit": foot},
+        coordinate_operation={"Eastings": 980000.0, "Northings": 190000.0, "OrthogonalHeight": 0.0, "Scale": 1 / 0.3048},
+    )
+    assert geolocation.auto_xyz2enh(model, 304.8, 0, 0) == pytest.approx((981000, 190000, 0)), "1,000 feet further east"
 
 
 def test_negative_angles():
@@ -285,6 +361,13 @@ def test_ports_count_as_members_when_an_exporter_adds_them():
     assert len(system_util.get_system_elements(system)) == facts["system_members"] + 1
 
 
+@pytest.mark.parametrize("schema, found", [("IFC2X3", []), ("IFC4", ["IfcZone"]), ("IFC4X3", ["IfcZone"])])
+def test_zones_are_systems(schema, found):
+    model = ifcopenshell.file(schema=schema)
+    model.create_entity("IfcZone")
+    assert [e.is_a() for e in model.by_type("IfcSystem")] == found
+
+
 # ---- ifc/time-and-cost.md ------------------------------------------------------------------------
 
 
@@ -310,11 +393,14 @@ def test_five_day_week():
     model, _ = build()
     first, second = sequence_util.get_root_tasks(model.by_type("IfcWorkSchedule")[0])
     s = api.sequence
+    own = s.add_task(model, work_schedule=model.by_type("IfcWorkSchedule")[0], name="Fence")  # nothing comes before it
+    thursday = {"ScheduleStart": "2027-03-04", "ScheduleDuration": "P5D"}
+    s.edit_task_time(model, task_time=s.add_task_time(model, task=own), attributes=thursday)
     calendar = s.add_work_calendar(model, name="Mon-Fri")
     hours = s.add_work_time(model, work_calendar=calendar, time_type="WorkingTimes")
     pattern = s.assign_recurrence_pattern(model, parent=hours, recurrence_type="WEEKLY")
     s.edit_recurrence_pattern(model, recurrence_pattern=pattern, attributes={"WeekdayComponent": [1, 2, 3, 4, 5]})
-    for task in (first, second):
+    for task in (first, second, own):
         api.control.assign_control(model, relating_control=calendar, related_objects=[task])
         s.edit_task_time(model, task_time=task.TaskTime, attributes={"DurationType": "WORKTIME"})
     s.edit_task_time(
@@ -323,6 +409,10 @@ def test_five_day_week():
     s.edit_task_time(model, task_time=second.TaskTime, attributes={"ScheduleDuration": "P10D"})
     s.cascade_schedule(model, task=first)
     assert dates(first) == ("2027-03-01", "2027-03-05") and dates(second) == ("2027-03-08", "2027-03-19")
+    assert dates(own) == ("2027-03-04", "2027-03-08"), "five days with a weekend among them"
+    s.edit_task_time(model, task_time=own.TaskTime, attributes=thursday)
+    s.cascade_schedule(model, task=own)
+    assert dates(own) == ("2027-03-04", "2027-03-10")
 
 
 def test_ifc2x3_tasks_have_no_task_time():
@@ -342,6 +432,24 @@ def test_costs():
         facts["cost_total"], abs=0.01
     )
     assert model.by_type("IfcMonetaryUnit")[0].Currency == facts["currency"]
+
+
+def test_price_for_a_hundred_square_metres():
+    model, facts = build()
+    (item,) = ifcopenshell.util.cost.get_root_cost_items(model.by_type("IfcCostSchedule")[0])
+    (value,) = item.CostValues
+    unit = model.create_entity("IfcSIUnit", UnitType="AREAUNIT", Name="SQUARE_METRE")
+    value.UnitBasis = model.create_entity("IfcMeasureWithUnit", model.create_entity("IfcAreaMeasure", 100.0), unit)
+    assert ifcopenshell.util.cost.calculate_applied_value(item, value) == 100, "still the price of 100 m2"
+
+
+def test_cost_item_without_quantities():
+    model, _ = build()
+    item = api.cost.add_cost_item(model, cost_schedule=model.by_type("IfcCostSchedule")[0])
+    value = api.cost.add_cost_value(model, parent=item)
+    api.cost.edit_cost_value(model, cost_value=value, attributes={"AppliedValue": 250.0})
+    assert ifcopenshell.util.cost.get_total_quantity(item) is None
+    assert ifcopenshell.util.cost.calculate_applied_value(item, value) == 250
 
 
 def test_cost_items_skip_elements_without_quantities():
@@ -380,7 +488,7 @@ def test_collision_misses_what_lies_completely_inside():
 
 
 def test_clearance():
-    from common import code_blocks, SKILLS
+    from common import code_blocks
 
     model = ifcopenshell.open(house_file()[0])
     column, wall = named(model, "Column C1"), named(model, "Wall G Inner")  # 2.30 m apart

@@ -23,7 +23,7 @@ durations.
 Report tasks without dates, tasks without elements and elements without a task:
 "built in week 26" is only as good as that coverage.
 
-## Writing a schedule
+## Writing a schedule (IFC4 and later)
 
 `ifcopenshell.api.sequence`: `add_work_schedule`, `add_task`, `add_task_time`,
 `edit_task_time`, `assign_product(relating_product=el, related_object=task)`,
@@ -37,8 +37,8 @@ Report tasks without dates, tasks without elements and elements without a task:
   `assign_recurrence_pattern(parent=, recurrence_type="WEEKLY")`;
   `edit_recurrence_pattern` with `{"WeekdayComponent": [1, 2, 3, 4, 5]}`; then
   `ifcopenshell.api.control.assign_control` for each task and
-  `{"DurationType": "WORKTIME"}` on its task time. Set the first task's dates again
-  and call `cascade_schedule`.
+  `{"DurationType": "WORKTIME"}` on its task time. Then set the dates of every task
+  without a predecessor again and call `cascade_schedule` for each.
 - Times of day are normalised to 09:00 and 17:00.
 - Set everything first, then read all dates back and show them to the user as a
   table. Do not report the dates you put in.
@@ -50,12 +50,13 @@ Report tasks without dates, tasks without elements and elements without a task:
 `calculate_applied_value(item, value)`.
 
 - `calculate_applied_value` is the rate per unit. The total is rate times
-  `get_total_quantity(item)`.
+  `get_total_quantity(item)`; if that is `None`, the value is already the total.
+- It ignores the `UnitBasis` of a cost value: with a price per 100 m², divide by 100.
 - The currency is an `IfcMonetaryUnit` of the project. If there is none, say so;
   never assume euros.
 - Prices come from the user. Never fill in typical ones.
 
-Writing, with `ifcopenshell.api.cost`: `add_cost_schedule`, `add_cost_item`,
+Writing (IFC4 and later), with `ifcopenshell.api.cost`: `add_cost_schedule`, `add_cost_item`,
 `add_cost_value`, `edit_cost_value(attributes={"AppliedValue": 100.0})`,
 `assign_cost_item_quantity(cost_item=, products=, prop_name="NetSideArea")`.
 

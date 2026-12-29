@@ -21,6 +21,8 @@ from common import (
 import ifcopenshell
 import ifcopenshell.api
 import ifcopenshell.api.aggregate
+import ifcopenshell.api.attribute
+import ifcopenshell.api.classification
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
 import ifcopenshell.api.spatial
@@ -441,6 +443,53 @@ def test_shared_property_sets(schema):
     assert value() == ["mine", "new", "new"]
 
 
+def test_adding_a_material_or_classification_twice_makes_two():
+    model, _ = build(bare=True)
+    add_material = lambda: api.material.add_material(model, name="Oak")
+    add_classification = lambda: api.classification.add_classification(model, classification="Uniclass")
+    assert add_material() != add_material() and add_classification() != add_classification()
+
+
+@pytest.mark.parametrize("edit", [
+    lambda model, wall, other: api.attribute.edit_attributes(model, product=wall, attributes={"Name": "New"}),
+    lambda model, wall, other: api.type.assign_type(model, related_objects=[wall], relating_type=other),
+], ids=["attribute.edit_attributes", "type.assign_type"])
+def test_these_edits_also_change_the_predefined_type(edit):
+    model, _ = build(bare=True)
+    wall = named(model, "Wall G South")
+    wall.PredefinedType, wall.ObjectType, wall.Name = "SOLIDWALL", "Text of the exporter", "New"
+    assert (wall.PredefinedType, wall.ObjectType) == ("SOLIDWALL", "Text of the exporter")
+    edit(model, wall, named(model, "INT-100", "IfcWallType"))
+    assert (wall.PredefinedType, wall.ObjectType) == (None, None)
+
+
+def test_another_type_does_not_change_the_values_of_the_element():
+    model, _ = build(bare=True)
+    wall, other = named(model, "Wall G South"), named(model, "INT-100", "IfcWallType")
+    for element, value in ((wall, 5.0), (other, 0.69)):
+        pset = api.pset.add_pset(model, product=element, name="Pset_WallCommon")
+        api.pset.edit_pset(model, pset=pset, properties={"ThermalTransmittance": value})
+    before = volumes(model, [wall])[wall.GlobalId][0]
+    api.type.assign_type(model, related_objects=[wall], relating_type=other)
+    assert element_util.get_type(wall) == other
+    assert element_util.get_pset(wall, "Pset_WallCommon", "ThermalTransmittance") == 5.0
+    assert volumes(model, [wall])[wall.GlobalId][0] == pytest.approx(before), "as thick as before"
+
+
+def test_another_type_changes_the_shape_of_a_window_but_not_its_size():
+    b, types = bench(), []
+    for width in (0.8, 1.6):
+        types.append(api.root.create_entity(b.m, ifc_class="IfcWindowType", name=f"Window {width}"))
+        pane = api.geometry.add_wall_representation(b.m, context=b.body, length=width, height=1.0, thickness=0.1)
+        api.geometry.assign_representation(b.m, product=types[-1], representation=pane)
+    window = b.make("IfcWindow", "Window", at=models.matrix())
+    window.OverallWidth = 800.0
+    for width, kind in zip((0.8, 1.6), types):
+        api.type.assign_type(b.m, related_objects=[window], relating_type=kind)
+        _, low, high = volumes(b.m, [window])[window.GlobalId]
+        assert high[0] - low[0] == pytest.approx(width) and window.OverallWidth == 800.0
+
+
 # ---- ifc/comparing.md ----------------------------------------------------------------------------
 
 
@@ -520,6 +569,19 @@ def test_merge_duplicate_types():
     assert types(recipe(model, "MergeDuplicateTypes", "Name", False)) == ["EXT-300", "INT-100"]
 
 
+def test_merging_by_name_ignores_what_else_the_types_say():
+    model, _ = build(bare=True)
+    rating = lambda m: {w.Name: element_util.get_pset(w, "Pset_WallCommon", "FireRating") for w in m.by_type("IfcWall")}
+    other = api.root.copy_class(model, product=named(model, "EXT-300", "IfcWallType"))
+    other.Name = "EXT-300"
+    pset = model.by_id(element_util.get_pset(other, "Pset_WallCommon")["id"])
+    api.pset.edit_pset(model, pset=pset, properties={"FireRating": "F30"})
+    api.type.assign_type(model, related_objects=[named(model, "Wall G North")], relating_type=other)
+    assert [rating(model)[f"Wall G {side}"] for side in ("South", "North")] == ["F90", "F30"]
+    after = rating(recipe(model, "MergeDuplicateTypes", "Name", False))
+    assert after["Wall G South"] == after["Wall G North"]
+
+
 def test_regenerate_global_ids():
     ids = lambda m: [r.GlobalId for r in m.by_type("IfcRoot")]
     model, _ = build(bare=True)
@@ -593,6 +655,29 @@ def test_extract_by_deleting_keeps_everything_else():
     assert report["changed"] == 0 and not report["warnings"] and report["old"]["map"] == report["new"]["map"]
 
 
+@pytest.mark.parametrize("schema, left", [("IFC2X3", ["IfcLocalPlacement"]), ("IFC4", []), ("IFC4X3", [])])
+def test_deleting_leaves_placements_that_nothing_uses(schema, left):
+    model, _ = build(schema, bare=True)
+    keep = element_util.get_decomposition(named(model, "Ground Floor", "IfcBuildingStorey"))
+    for guid in [w.GlobalId for w in model.by_type("IfcWall") if w not in keep]:
+        api.root.remove_product(model, product=model.by_guid(guid))
+    log = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(model, log)
+    assert [s["instance"].is_a() for s in log.statements] == left
+    assert not any(s["instance"].PlacesObject for s in log.statements)
+
+
+@pytest.mark.skipif(VERSION < (0, 8, 5), reason="can end Python on 0.8.4, as the guide says")
+def test_merge_projects_needs_a_file_without_a_currency():
+    for unit, works in (("mm", True), ("m", not OLD)):  # it stumbles over the currency when it converts units
+        try:
+            merged = recipe(build(bare=True)[0], "MergeProjects", [house_file(unit=unit)[0]])
+        except AttributeError as error:
+            assert not works and "IfcMonetaryUnit" in str(error)
+        else:
+            assert works and len(merged.by_type("IfcWall")) == 18
+
+
 @pytest.mark.skipif(VERSION < (0, 8, 5), reason="can end Python on 0.8.4, as the guide says")
 @pytest.mark.parametrize("first, second", [("mm", "mm"), ("mm", "m")])
 def test_merge_projects(first, second):
@@ -618,6 +703,14 @@ def test_migrate_keeps_elements_ids_and_shapes():
     assert not {"shape", "position"} & set(report["changes_by_kind"])
 
 
+def test_migrate_loses_the_number_of_risers():
+    model, _ = build("IFC2X3", bare=True)
+    flight = api.root.create_entity(model, ifc_class="IfcStairFlight", name="Flight")
+    flight.NumberOfRiser, flight.NumberOfTreads = 16, 15
+    flight = named(recipe(model, "Migrate", "IFC4"), "Flight")
+    assert (flight.NumberOfRisers, flight.NumberOfTreads) == (None, 15)
+
+
 def test_convert_length_unit():
     def corner(model):
         k = 1 / unit_util.calculate_unit_scale(model)
@@ -632,6 +725,8 @@ def test_convert_length_unit():
         units.Units = [u for u in units.Units if not u.is_a("IfcMonetaryUnit")]
     result = recipe(model, "ConvertLengthUnit", "METER")
     assert unit_util.calculate_unit_scale(result) == 1
+    (context,) = result.by_type("IfcGeometricRepresentationContext", include_subtypes=False)
+    assert context.Precision == pytest.approx(1e-5 if OLD else 1e-8), "in millimetres before, in metres now"
     assert corner(result) == pytest.approx(facts["map_corner"], abs=1e-3)
     report = change(house_file()[0], result)
     assert not {"shape", "position", "quantity", "property"} & set(report["changes_by_kind"])

@@ -22,11 +22,11 @@ Recipes with harmless names change shapes, types and coordinates.
 | job | do this | watch out |
 |---|---|---|
 | Change the length unit | `ConvertLengthUnit`, `["METER"]` | see *Units* below |
-| Merge duplicate types | `MergeDuplicateTypes`, `["Name", False]` | never with its defaults: it merges all types that have no Tag into one, and a partition ends up as a fire-rated external wall |
+| Merge duplicate types | `MergeDuplicateTypes`, `["Name", False]` | never with its defaults: it merges all types that have no Tag into one, and a partition ends up as a fire-rated external wall. By name it also merges types that share nothing else, such as left and right doors in Revit files, or F30 and F90. Compare them first and rename those that differ |
 | Repair duplicate GlobalIds | `RegenerateGlobalIds`, `[True]` | `True` means duplicates only. Without it every id changes, and no comparison, issue or schedule fits the model any more |
 | Extract or split | delete the rest from a copy, see below | not `SplitByBuildingStorey`, and not `ExtractElements` on 0.8 |
-| Combine models | `MergeProjects`, `[["other.ifc"]]` | same schema only; migrate first. Different units are converted. The result has two sites, two buildings and every storey twice. On 0.8.4 it can crash Python; use 0.8.5 or later |
-| Move to a newer schema | `Migrate`, `["IFC4"]` | IFC2X3 to IFC4 kept elements, ids and shapes in tests, but space boundaries can become invalid. IFC2X3 straight to IFC4X3, and any step down to IFC2X3, can fail |
+| Combine models | `MergeProjects`, `[["other.ifc"]]` | same schema only; migrate first. Different units are converted, on 0.8 only if the second file has no currency (see *Units*). The result has two sites, two buildings and every storey twice. On 0.8.4 it can crash Python; use 0.8.5 or later |
+| Move to a newer schema | `Migrate`, `["IFC4"]` | IFC2X3 to IFC4 kept elements, ids and shapes in tests, but space boundaries can become invalid and stairs lose their number of risers. IFC2X3 straight to IFC4X3, and any step down to IFC2X3, can fail |
 | Smaller file | zip it with Python's `zipfile`, see below | not `Optimise`: it turns valid files into invalid ones |
 | A model far from the origin | `OffsetObjectPlacements`, `[x, y, z]` in project units | in a georeferenced model the building moves on the map. Before the shift, `geolocation.auto_xyz2enh(model, -x, -y, -z)` gives the new `Eastings`, `Northings` and `OrthogonalHeight` |
 | Properties as a database | `ExtractPropertiesToSQLite`, `[]` | an export for queries, not a model |
@@ -38,7 +38,8 @@ Recipes with harmless names change shapes, types and coordinates.
 with their parts, their parents and the openings that cut them, and call
 `root.remove_product` for every other `IfcElement`. This kept every shape,
 GlobalId and the georeferencing in tests on real models, at about 100 elements a
-second. `SplitByBuildingStorey` loses the shape of every wall that has a door or
+second. In IFC2X3, validation then lists placements that nothing uses; they do no harm.
+`SplitByBuildingStorey` loses the shape of every wall that has a door or
 window and fails when a storey name contains a slash. `ExtractElements` on
 IfcOpenShell 0.8 mixes up profiles that share a name, writes map coordinates into
 the placements and drops the map conversion; on 0.9 it is fine.
@@ -70,6 +71,9 @@ Areas and volumes have their own units and stay as they are.
 - On 0.8 it fails when the project declares a currency. Take the
   `IfcMonetaryUnit` out of the project's `IfcUnitAssignment.Units` first and add
   an equal one to the result.
+- On 0.8 it does not convert the `Precision` of each `IfcGeometricRepresentationContext`,
+  and doors and other fine shapes lose parts. From millimetres to metres, divide it by
+  1000 yourself.
 - It keeps the georeferencing only when `IfcProjectedCRS.MapUnit` is set. If it is
   not, the building moves by a factor of 1000. Check one point before and after
   with `geolocation.auto_xyz2enh` (see `georeferencing.md`).

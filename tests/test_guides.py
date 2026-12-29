@@ -154,6 +154,7 @@ def test_issues(version):
     (view,) = topic.viewpoints.values()
     assert topic.topic.title == "Walls without a fire rating" and topic.topic.topic_status == "Open"
     assert sorted(view.get_selected_guids()) == facts["walls_without_fire_rating"]
+    assert topic.topic.creation_date.offset == 0, "with a time zone, so that nobody has to guess"
     assert [c.comment for c in topic.comments] == ["Both use types without a rating."]
     assert view.snapshot.startswith(b"\x89PNG")
     camera = view.visualization_info.perspective_camera or view.visualization_info.orthogonal_camera

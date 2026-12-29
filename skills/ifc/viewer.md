@@ -7,7 +7,7 @@ The viewer is an extension for VS Code and editors built on it (Cursor, Windsurf
 VSCodium and others). It is for the user's eyes: never read numbers off it, answer
 from the file. You and the viewer talk through files in `.ifc-skills/viewer/` at the
 root of the folder open in the editor (walk up from the current directory to find
-it). The folder exists only while the viewer is connected. Never create it.
+it). The viewer makes that folder when the user connects it. Never create it.
 
 **The protocol:**
 
@@ -15,8 +15,8 @@ it). The folder exists only while the viewer is connected. Never create it.
   8601, UTC) no older than 3 times `heartbeatSeconds` (default 10). The viewer
   swaps the file atomically, so retry a failed read after about 50 ms.
 - **`state.json`** holds `models` (each with a `path` relative to that folder,
-  and `active`), `selection` (0 or 1 entries with `model`, `globalId`,
-  `ifcClass`, `name`) and `highlights`. If a model has `"dirty": true`, the user
+  and `active`), `selection` (at most one entry per open model, with `model`,
+  `globalId`, `ifcClass`, `name`) and `highlights`. If a model has `"dirty": true`, the user
   changed it in the viewer and has not saved: ask them to save, or say that your
   answer comes from the saved file.
 - **Send a command** by writing JSON to `inbox/<id>.json.tmp` and then

@@ -18,10 +18,13 @@ placing a model on a map, and before combining models from several companies.
 
 `ifcopenshell.util.geolocation` reads both forms:
 
+- `get_helmert_transformation_parameters(model)` gives the origin, the rotation and the
+  scale, or `None` if there is no georeferencing.
 - `auto_xyz2enh(model, x, y, z)` takes project units and returns easting, northing
   and height in map units. **Without georeferencing it returns the numbers you put
-  in, without a warning**, so check `IfcMapConversion` or the property set first.
-- `get_grid_north(model)` and `get_true_north(model)` return angles in degrees.
+  in, without a warning.**
+- `get_grid_north(model)` and `get_true_north(model)` return degrees, anticlockwise from
+  the model's y axis. The `angle` below has the opposite sign.
 - `dms2dd(*site.RefLatitude)` gives decimal degrees. In negative angles every part
   is negative: `(-87, -38, -21, -839999)`.
 
@@ -73,6 +76,9 @@ ifcopenshell.api.georeference.edit_georeferencing(
 ```
 
 - In IFC2X3 leave out `MapUnit`; the same calls write the property sets.
+- The code is for coordinate systems in metres. Some count in feet, as in the USA;
+  `pyproj.CRS(name).axis_info[0].unit_name` says so. Then `MapUnit` must be that foot,
+  and `Scale` the number of such feet in one project unit.
 - Keep the building near its own origin and let the map conversion place it. Do
   not move the geometry to map coordinates: with numbers in the millions, viewers
   start to jitter and thin parts disappear.

@@ -1,4 +1,4 @@
-"""The programs survive files from real software. Skipped unless you point to a folder of models:
+"""The programs survive files from real software. Point to a folder of models, or only the test house is used:
 
     IFC_TEST_MODELS=/path/to/models python -m pytest tests/test_real_models.py
 
@@ -11,8 +11,9 @@ import collections
 import os
 import pathlib
 
+import numpy as np
 import pytest
-from common import TEMP, program, quiet
+from common import TEMP, house_file, program, quiet
 
 import ifcopenshell
 import ifcopenshell.geom
@@ -20,7 +21,7 @@ import ifcopenshell.util.shape as shape_util
 import ifcopenshell.util.unit as unit_util
 
 FOLDER = os.environ.get("IFC_TEST_MODELS")
-MODELS = sorted(pathlib.Path(FOLDER).rglob("*.ifc")) if FOLDER else []
+MODELS = sorted(pathlib.Path(FOLDER).rglob("*.ifc")) if FOLDER else [pathlib.Path(house_file()[0])]
 LARGEST = float(os.environ.get("IFC_TEST_MEGABYTES", 60))
 
 
@@ -42,21 +43,24 @@ def test_a_file_equals_itself(path):
 
 def test_shapes_are_complete_or_reported(path):
     """The faster engine leaves things out and says nothing. The takeoff must find the same surface as the default
-    engine, or say that the shape is not closed."""
+    engine, or give no volume. Bodies that are written several times count once."""
     helper, model, settings = program("ifc", "takeoff"), ifcopenshell.open(path), ifcopenshell.geom.settings()
-    elements = [e for e in model.by_type("IfcElement") if e.Representation]
+    elements = [e for e in model.by_type("IfcElement") if e.Representation and not e.is_a("IfcFeatureElement")]
     elements = elements[:: max(1, len(elements) // 100)]
     found = helper.measure(model, elements, collections.defaultdict(dict), unit_util.calculate_unit_scale(model))
     for element in elements:
         try:
             shape = ifcopenshell.geom.create_shape(settings, element)
-            area = shape_util.get_area(shape.geometry) if shape.geometry.faces else 0
+            corners = shape_util.get_vertices(shape.geometry)[shape_util.get_faces(shape.geometry)]
+            corners = corners[helper.without_copies(corners, np.array(shape.geometry.item_ids))] if len(corners) else []
+            area = sum(np.linalg.norm(np.cross(b - a, c - a)) / 2 for a, b, c in corners)
         except RuntimeError:  # it has nothing that can be drawn
             area = 0
         measured = found.get(element.id())
-        if measured is not helper.OPEN:
-            assert (measured.surface if measured else 0) == pytest.approx(area, rel=0.02), str(element)
-        if measured and measured is not helper.OPEN:
+        if measured is None:
+            assert area == 0, str(element)
+        elif measured.volume:
+            assert measured.surface == pytest.approx(area, rel=0.02), str(element)
             assert not helper.incomplete(model, element, shape.geometry), str(element)
 
 

@@ -20,6 +20,7 @@ Verdict per specification:
 import argparse
 import contextlib
 import json
+import os
 import sys
 
 import ifcopenshell
@@ -198,12 +199,22 @@ def slips(spec):
     return sorted(found)
 
 
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    return ifcopenshell.open(path)
+
+
 def prove(ids_path, model_path, limit=5):
     try:
         rules = ifctester.ids.open(ids_path, validate=True)
     except Exception as error:
         return {"ids": ids_path, "valid_file": False, "error": str(error)[:1500]}
-    model = ifcopenshell.open(model_path)
+    model = load(model_path)
     every, results, stopped = rules.specifications, [], {}
     for spec in every:  # one by one, so that a rule that IfcTester cannot read does not hide the others
         rules.specifications = [spec]

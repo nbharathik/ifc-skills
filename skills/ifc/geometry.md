@@ -28,6 +28,8 @@ Set `use-world-coords`. Output is in metres, so do not scale it again.
 - On 0.9 the default engine can lose whole solids of an element that has an opening, also
   ones that the opening does not touch: 12 washbasins in a public file come without 4 or
   10 of their 29 parts. `scripts/takeoff.py` counts no volume for them.
+- An opening larger than its wall leaves nothing of it, but the default engine then
+  shows the wall whole. An opening made with the wrong unit is easily overlooked.
 - No engine knows the thickness of an `IfcCenterLineProfileDef`: its volume is wrong.
 
 **The faster engine.** `geometry_library="cgal-simple"` makes the iterator up to ten

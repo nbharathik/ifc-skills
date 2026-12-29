@@ -348,6 +348,16 @@ def draw(
     }
 
 
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    return ifcopenshell.open(path)
+
+
 def results(path):
     """A file to write results to, and its folder. A model is refused, because it may be the user's only copy."""
     if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
@@ -378,7 +388,7 @@ if __name__ == "__main__":
     os.dup2(2, 1)  # IfcOpenShell 0.9.0 prints notes about some shapes, which must not end up in the answer
     split = lambda text: tuple(x.strip() for x in text.split(",") if x.strip())
     result = draw(
-        ifcopenshell.open(args.model), args.picture, args.view, args.storey, args.cut,
+        load(args.model), args.picture, args.view, args.storey, args.cut,
         split(args.only), split(args.hide), split(args.mark), tuple(int(x) for x in args.size.split("x")),
         args.colours,
     )

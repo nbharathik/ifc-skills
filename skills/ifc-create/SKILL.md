@@ -54,10 +54,10 @@ This is what goes wrong most, and nothing warns you. In a millimetre project:
 | `geometry.add_mesh_representation` | attributes: `Elevation`, `OverallWidth`, `OverallHeight`, `RiserHeight` |
 | `geometry.create_2pt_wall` | lengths in property and quantity sets |
 
-`edit_object_placement` and `create_2pt_wall` have `is_si=False` to switch. Work in
-metres throughout and multiply by one constant `K` (project units per metre) for
-the right-hand column, as the example does. Areas and volumes in quantity sets
-follow the project's own area and volume units.
+Work in metres throughout and multiply by one constant `K` (project units per metre)
+for the right-hand column, as the example does. Do not use `is_si=False` in
+`create_2pt_wall`: it turns the wall into a wrong direction. Areas and volumes in
+quantity sets follow the project's own area and volume units.
 
 ## Placement and structure
 
@@ -65,7 +65,8 @@ follow the project's own area and volume units.
   on their storey the same way; everything else uses `spatial.assign_container`.
 - The matrix is always in **world coordinates**, also on upper storeys: a chair on a
   floor at 3 m has `z = 3`. The API stores it relative to the storey by itself.
-- Set `Elevation` on every storey as well as its placement.
+- Set `Elevation` on every storey as well as its placement. It counts from the zero
+  level of the building, also when the building stands 12 m above the sea.
 - Moving a storey leaves its contents where they were, unless you pass
   `should_transform_children=True`.
 - One thing per element: one wall per side and storey, not one shape for the whole
@@ -73,13 +74,13 @@ follow the project's own area and volume units.
 
 ## Shapes
 
-`ShapeBuilder` covers nearly everything with two moves, `flat` and `upright` in the
-example:
+`ShapeBuilder` covers nearly everything with three moves. Copy them from the example,
+because the position and axis arguments are easy to get wrong:
 
-- **flat:** a plan polygon pulled upwards, for walls, slabs and rooms.
-- **upright:** a polygon standing in the x-z plane pulled sideways, for gables,
-  sloped roofs, stairs and anything defined by its section. The position and axis
-  arguments are easy to get wrong; copy them.
+- **`flat`:** a plan polygon pulled upwards, for walls, slabs and rooms.
+- **`upright`:** a polygon in the x-z plane pulled along y, for gables and stairs.
+- **`profile`:** a section in the y-z plane pulled along x, for roofs and for walls
+  with a sloping top.
 
 **Corners.** Go around the outline anticlockwise, move it inwards by the wall
 thickness (`inset`), and give each wall the four corners that belong to it. The
@@ -89,8 +90,9 @@ Rectangles that all run to the corner count every corner twice.
 **Heights.** A wall ends at the underside of the slab above, not at the next floor
 level. Decide which slab belongs to which storey and stay with it.
 
-**Roofs.** Draw the section and pull it along the ridge. Cut gable walls to the
-underside of the roof by drawing them as a polygon, not by letting them stick out.
+**Roofs.** Draw the section of each half, pull it along the ridge and place it on its
+slope (`pitch` in the example), so that its layers follow the slope. Cut gable walls to
+the underside of the roof by drawing them as a polygon, not by letting them stick out.
 
 ## Openings, doors and windows
 
@@ -109,7 +111,8 @@ Slabs need openings too, for stairs and shafts.
 - Make a type for everything that repeats, give the type the shape, and assign it
   with `type.assign_type`.
 - Walls and slabs get a material layer set on the type. The layers must add up to
-  the real thickness.
+  the real thickness. In a wall they count from its origin along local y. So let x run
+  along the outer face and y point inwards, and list the outermost layer first.
 - A colour on a material shows only on elements made of that one material. For
   layered elements put the style on the shape:
   `style.assign_representation_styles(shape_representation=..., styles=[style])`.
@@ -123,19 +126,24 @@ Read `editing.md` in the `ifc` skill first: work on a copy, propose before you
 write, and run `compare.py` afterwards. It must show your new elements and nothing
 else.
 
-- Use the file's units, storeys, types and materials.
+- Use the file's units, storeys, types and materials. A door type has its own zero
+  point: measure how an existing door of that type sits in its wall, and place yours
+  the same way.
+- A new wall through a room makes that room smaller. Change its shape too, or its floor
+  counts twice.
 - `ifcopenshell.util.representation.get_context(model, "Model", "Body", "MODEL_VIEW")`
-  finds the context for shapes. Older files may have only a plain `Model` context;
-  use that one.
-- `check_model.py` also reports what was there before, and files from other programs
-  often show `hollow opening` and `not in a wall` without being wrong. Run it on the
-  original as well, and act only on what is new.
+  finds the context for shapes. Older files may have only a plain `Model` context: use
+  that one, and set `RepresentationIdentifier` to `Body` on every new shape.
+- Run `check_model.py --limit 1000` on the original as well, and act only on what is
+  new. Files from other programs often show `wrong opening` and `not in a wall` without
+  being wrong.
 
 **IFC2X3** needs more: a user and an application before anything can be created in
 an empty file (`owner.add_person_and_organisation`, `owner.add_application`, and the
 two functions in `owner.settings`), a `Position` on every profile,
 `InteriorOrExteriorSpace` on every room, and an `OwnerHistory` on the relationship
-that `feature.add_filling` returns.
+that `feature.add_filling` returns. Door and window types are called `IfcDoorStyle` and
+`IfcWindowStyle`, a stair flight has `NumberOfRiser`, and a style has no `Transparency`.
 
 ## Check and look
 

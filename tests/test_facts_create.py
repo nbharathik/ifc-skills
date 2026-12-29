@@ -1,6 +1,6 @@
 """What ifc-create/SKILL.md says about the IfcOpenShell API is true. See test_facts_core.py."""
 
-import inspect
+import math
 
 import models
 import numpy as np
@@ -89,12 +89,14 @@ def test_calls_that_take_project_units(b):
     assert size(b, shapes.get_representation(b.body, [solid])) == [2.0, 1.0, 0.5]
 
 
-def test_is_si_switches_to_project_units(b):
-    for function in (api.geometry.edit_object_placement, api.geometry.create_2pt_wall):
-        assert inspect.signature(function).parameters["is_si"].default is True
-    element = b.make("IfcBuildingElementProxy", "x")
-    api.geometry.edit_object_placement(b.m, product=element, matrix=models.matrix(1500, 0, 0), is_si=False)
-    assert placement_util.get_local_placement(element.ObjectPlacement)[0, 3] == 1500
+@pytest.mark.parametrize("options, k, direction", [({}, 1.0, -90), ({"is_si": False}, 1000.0, 21.74)])
+def test_create_2pt_wall_is_right_only_in_metres(b, options, k, direction):
+    """A wall from (5, 8) to (5, 2) runs to the south."""
+    wall, ends = b.make("IfcWall", "Wall"), {"p1": (5 * k, 8 * k), "p2": (5 * k, 2 * k), "elevation": 0.0}
+    api.geometry.create_2pt_wall(
+        b.m, element=wall, context=b.body, height=2.5 * k, thickness=0.2 * k, **ends, **options)
+    matrix = placement_util.get_local_placement(wall.ObjectPlacement)
+    assert math.degrees(math.atan2(matrix[1, 0], matrix[0, 0])) == pytest.approx(direction, abs=0.01)
 
 
 def test_placement_is_in_world_coordinates(b):
@@ -172,12 +174,23 @@ def test_context_for_new_shapes():
     assert find(build(bare=True)[0]).ContextIdentifier == "Body"
     old = ifcopenshell.file(schema="IFC2X3")
     old.create_entity("IfcGeometricRepresentationContext", ContextType="Model", CoordinateSpaceDimension=3)
-    assert find(old) is None and ifcopenshell.util.representation.get_context(old, "Model")
+    plain, builder = ifcopenshell.util.representation.get_context(old, "Model"), ShapeBuilder(old)
+    cube = builder.extrude(builder.rectangle((1.0, 1.0)), 1.0)
+    assert find(old) is None and builder.get_representation(plain, [cube]).RepresentationIdentifier is None
 
 
 def test_ifc2x3_needs_a_user():
     with pytest.raises(Exception):
         api.root.create_entity(ifcopenshell.file(schema="IFC2X3"), ifc_class="IfcWall", name="W")
+
+
+def test_ifc2x3_has_other_names():
+    schema = ifcopenshell.schema_by_name("IFC2X3")
+    classes = {e.name() for e in schema.entities()}
+    assert {"IfcDoorStyle", "IfcWindowStyle"} <= classes and not {"IfcDoorType", "IfcWindowType"} & classes
+    attributes = lambda name: {a.name() for a in schema.declaration_by_name(name).all_attributes()}
+    assert "NumberOfRiser" in attributes("IfcStairFlight")
+    assert "Transparency" not in attributes("IfcSurfaceStyleShading")
 
 
 def test_ifc2x3_filling_leaves_the_owner_empty():

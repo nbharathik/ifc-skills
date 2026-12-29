@@ -39,7 +39,8 @@ from ifcopenshell.util.shape_builder import ShapeBuilder
 api = ifcopenshell.api
 
 # ---- the design, in metres -------------------------------------------------------------
-OUTLINE = [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)]  # outer face, anticlockwise
+LENGTH, WIDTH = 10.0, 8.0  # outside
+OUTLINE = [(0.0, 0.0), (LENGTH, 0.0), (LENGTH, WIDTH), (0.0, WIDTH)]  # outer face, anticlockwise
 WALL, PARTITION, SLAB, ROOF = 0.365, 0.115, 0.25, 0.22  # thicknesses
 STOREY = 3.0  # floor to floor
 KNEE = 0.8  # height of the attic walls under the eaves
@@ -63,10 +64,12 @@ shapes = ShapeBuilder(model)
 
 
 # ---- helpers ---------------------------------------------------------------------------
-def at(x=0.0, y=0.0, z=0.0, degrees=0.0):
-    """Where something stands: always world coordinates, also for things on an upper storey."""
+def at(x=0.0, y=0.0, z=0.0, degrees=0.0, pitch=0.0):
+    """Where something stands: always world coordinates, also for things on an upper storey.
+    `degrees` turns it in plan. `pitch` then lifts its y axis, for the slabs of a roof."""
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
-    return np.array([[c, -s, 0, x], [s, c, 0, y], [0, 0, 1, z], [0, 0, 0, 1.0]])
+    along, up = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+    return np.array([[c, -s * along, s * up, x], [s, c * along, -c * up, y], [0, up, along, z], [0, 0, 0, 1.0]])
 
 
 def make(ifc_class, name, storey, matrix, body, element_type=None, predefined=None, style=None):
@@ -92,11 +95,19 @@ def flat(points, height):
 
 
 def upright(points, depth):
-    """A polygon in the local x-z plane, pulled along local y from 0 to depth: gables, stairs, roofs."""
+    """A polygon in the local x-z plane, pulled along local y from 0 to depth: gables and stairs."""
     curve = shapes.polyline([(x * K, z * K) for x, z in points], closed=True)
     return shapes.extrude(
         curve, magnitude=depth * K, position=(0.0, depth * K, 0.0),
         position_z_axis=(0.0, -1.0, 0.0), position_x_axis=(1.0, 0.0, 0.0),
+    )
+
+
+def profile(points, length):
+    """A section in the local y-z plane, pulled along local x from 0 to length: roofs, walls with a sloping top."""
+    curve = shapes.polyline([(y * K, z * K) for y, z in points], closed=True)
+    return shapes.extrude(
+        curve, magnitude=length * K, position_z_axis=(1.0, 0.0, 0.0), position_x_axis=(0.0, 1.0, 0.0),
     )
 
 
@@ -177,7 +188,8 @@ api.aggregate.assign_object(model, products=[ground, attic], relating_object=bui
 MATERIALS, STYLES = {}, {}
 for name, colour, transparency in (
     ("Brick", (0.72, 0.36, 0.26), 0.0), ("Insulation", (0.93, 0.85, 0.55), 0.0), ("Concrete", (0.72, 0.72, 0.7), 0.0),
-    ("Plasterboard", (0.93, 0.93, 0.9), 0.0), ("Roof tiles", (0.35, 0.2, 0.17), 0.0), ("Timber", (0.6, 0.42, 0.25), 0.0),
+    ("Plasterboard", (0.93, 0.93, 0.9), 0.0), ("Roof tiles", (0.35, 0.2, 0.17), 0.0),
+    ("Timber", (0.6, 0.42, 0.25), 0.0),
 ):
     MATERIALS[name] = api.material.add_material(model, name=name)
     style = api.style.add_style(model, name=name)
@@ -195,7 +207,8 @@ def typed(ifc_class, name, predefined, material_set=None, material=None):
     return entity
 
 
-external = typed("IfcWallType", "EXT-365", "STANDARD", layered("EXT-365", [("Brick", 0.115), ("Insulation", 0.12), ("Concrete", 0.13)]))
+brickwork = layered("EXT-365", [("Brick", 0.115), ("Insulation", 0.12), ("Concrete", 0.13)])  # from outside inwards
+external = typed("IfcWallType", "EXT-365", "STANDARD", brickwork)
 partition = typed("IfcWallType", "INT-115", "PARTITIONING", layered("INT-115", [("Plasterboard", 0.115)]))
 floor = typed("IfcSlabType", "SLAB-250", "FLOOR", layered("SLAB-250", [("Concrete", SLAB)]))
 roof_type = typed("IfcSlabType", "ROOF-220", "ROOF", layered("ROOF-220", [("Roof tiles", ROOF)]))
@@ -230,66 +243,74 @@ wide, small = window_type("W-150x120", 1.5, 1.2), window_type("W-100x100", 1.0, 
 # ---- ground floor ----------------------------------------------------------------------
 CLEAR = STOREY - SLAB  # wall height, from the top of one slab to the underside of the next
 make("IfcSlab", "Base slab", ground, at(z=-SLAB), flat(OUTLINE, SLAB), floor, "BASESLAB")
-south, east, north, west = outline_walls(
-    OUTLINE, WALL, CLEAR, 0.0, ground, external, ["South wall", "East wall", "North wall", "West wall"], STYLES["Brick"])
+names = ["South wall", "East wall", "North wall", "West wall"]
+south, east, north, west = outline_walls(OUTLINE, WALL, CLEAR, 0.0, ground, external, names, STYLES["Brick"])
 cut(south, 1.5, 0.0, 1.01, 2.26, WALL, "IfcDoor", front_door, "Front door", ground)
 cut(south, 6.0, 0.9, 1.5, 1.2, WALL, "IfcWindow", wide, "Window south", ground)
 cut(north, 2.0, 0.9, 1.5, 1.2, WALL, "IfcWindow", wide, "Window north", ground)  # measured from its own start
 cut(east, 3.0, 0.9, 1.5, 1.2, WALL, "IfcWindow", wide, "Window east", ground)
 
-length = 8.0 - 2 * WALL
-middle = make("IfcWall", "Partition", ground, at(5.0 + PARTITION, WALL, 0.0, 90), box(length, PARTITION, CLEAR), partition)
+MIDDLE = 5.0  # where the partition stands
+inside_x, inside_y = LENGTH - 2 * WALL, WIDTH - 2 * WALL
+middle = make(
+    "IfcWall", "Partition", ground, at(MIDDLE + PARTITION, WALL, 0.0, 90), box(inside_y, PARTITION, CLEAR), partition)
 cut(middle, 1.0, 0.0, 0.885, 2.135, PARTITION, "IfcDoor", room_door, "Room door", ground)
 
 # ---- attic: slab with a stair opening, knee walls, gables, roof -------------------------
 upper = make("IfcSlab", "Attic slab", attic, at(z=STOREY - SLAB), flat(OUTLINE, SLAB), floor, "FLOOR")
 RISERS, GOING, STAIR = 16, 0.26, 1.0
 rise, run = STOREY / RISERS, (RISERS - 1) * GOING
-hole = make("IfcOpeningElement", "Stair opening", None, at(0.6, 8.0 - WALL - STAIR, STOREY - SLAB - 0.1),
-            box(run, STAIR, SLAB + 0.2))
+foot = 0.6, WIDTH - WALL - STAIR
+hole = make("IfcOpeningElement", "Stair opening", None, at(*foot, STOREY - SLAB - 0.1), box(run, STAIR, SLAB + 0.2))
 api.feature.add_feature(model, feature=hole, element=upper)
 steps = [(0.0, 0.0)]
 for i in range(RISERS - 1):  # the last riser lands on the slab
     steps += [(i * GOING, (i + 1) * rise), ((i + 1) * GOING, (i + 1) * rise)]
 steps += [(run, (RISERS - 1) * rise - 0.35), (GOING, 0.0)]  # the sloping underside
-stair = make("IfcStair", "Stair", ground, at(0.6, 8.0 - WALL - STAIR, 0.0), None, predefined="STRAIGHT_RUN_STAIR")
-flight = make("IfcStairFlight", "Flight", None, at(0.6, 8.0 - WALL - STAIR, 0.0), upright(steps, STAIR), stair_type)
+stair = make("IfcStair", "Stair", ground, at(*foot, 0.0), None, predefined="STRAIGHT_RUN_STAIR")
+flight = make("IfcStairFlight", "Flight", None, at(*foot, 0.0), upright(steps, STAIR), stair_type)
 flight.NumberOfRisers, flight.NumberOfTreads = RISERS, RISERS - 1
 flight.RiserHeight, flight.TreadLength = rise * K, GOING * K
 api.aggregate.assign_object(model, products=[flight], relating_object=stair)
 
+# The attic walls stand like the walls below: x runs along the outer face and y points inwards, as the layers do.
 slope = math.tan(math.radians(PITCH))
-under = lambda y: KNEE + slope * min(y, 8.0 - y)  # underside of the roof above the attic floor
+under = lambda y: KNEE + slope * min(y, WIDTH - y)  # underside of the roof above the attic floor
 section = [(0.0, 0.0), (WALL, 0.0), (WALL, under(WALL)), (0.0, under(0.0))]
-gable = [(0.0, 0.0), (8.0, 0.0), (8.0, under(8.0)), (4.0, under(4.0)), (0.0, under(0.0))]
-inside = 10.0 - 2 * WALL
-# With 90 degrees, local x runs along world y and the body goes from x towards smaller x.
-make("IfcWall", "Knee wall south", attic, at(10.0 - WALL, 0.0, STOREY, 90), upright(section, inside), external, style=STYLES["Brick"])
-make("IfcWall", "Knee wall north", attic, at(10.0 - WALL, 0.0, STOREY, 90),
-     upright([(8.0 - y, z) for y, z in reversed(section)], inside), external, style=STYLES["Brick"])
-gable_east = make("IfcWall", "Gable east", attic, at(10.0, 0.0, STOREY, 90), upright(gable, WALL), external, style=STYLES["Brick"])
-gable_west = make("IfcWall", "Gable west", attic, at(WALL, 0.0, STOREY, 90), upright(gable, WALL), external, style=STYLES["Brick"])
-for wall, name in ((gable_east, "Attic window east"), (gable_west, "Attic window west")):
-    cut(wall, 3.5, 1.2, 1.0, 1.0, WALL, "IfcWindow", small, name, attic)
+gable = [(0.0, 0.0), (WIDTH, 0.0), (WIDTH, KNEE), (WIDTH / 2, under(WIDTH / 2)), (0.0, KNEE)]
+attic_walls = [
+    make("IfcWall", name, attic, place, body, external, style=STYLES["Brick"]) for name, place, body in (
+        ("Knee wall south", at(WALL, 0.0, STOREY), profile(section, inside_x)),
+        ("Knee wall north", at(LENGTH - WALL, WIDTH, STOREY, 180), profile(section, inside_x)),
+        ("Gable east", at(LENGTH, 0.0, STOREY, 90), upright(gable, WALL)),
+        ("Gable west", at(0.0, WIDTH, STOREY, -90), upright(gable, WALL)),
+    )]
+for wall, name in zip(attic_walls[2:], ("Attic window east", "Attic window west")):
+    cut(wall, WIDTH / 2 - 0.5, 1.2, 1.0, 1.0, WALL, "IfcWindow", small, name, attic)
 
+# Each half of the roof lies on its slope, so that its layers do too. Its ends are cut upright, at ridge and eaves.
 roof = make("IfcRoof", "Roof", attic, at(z=STOREY), None, predefined="GABLE_ROOF")
-thick = ROOF / math.cos(math.radians(PITCH))  # measured vertically
-eave = [(-OVERHANG, KNEE - slope * OVERHANG), (4.0, under(4.0)), (4.0, under(4.0) + thick),
-        (-OVERHANG, KNEE - slope * OVERHANG + thick)]
-for name, points in (("Roof south", eave), ("Roof north", [(8.0 - y, z) for y, z in reversed(eave)])):
-    side = make("IfcSlab", name, None, at(10.0 + OVERHANG, 0.0, STOREY, 90),
-                upright(points, 10.0 + 2 * OVERHANG), roof_type, "ROOF")
+rafter = (WIDTH / 2 + OVERHANG) / math.cos(math.radians(PITCH))
+half = [(0.0, 0.0), (rafter, 0.0), (rafter + ROOF * slope, ROOF), (ROOF * slope, ROOF)]
+eaves = STOREY + KNEE - slope * OVERHANG
+for name, place in (("Roof south", at(-OVERHANG, -OVERHANG, eaves, 0, PITCH)),
+                    ("Roof north", at(LENGTH + OVERHANG, WIDTH + OVERHANG, eaves, 180, PITCH))):
+    side = make("IfcSlab", name, None, place, profile(half, LENGTH + 2 * OVERHANG), roof_type, "ROOF")
     api.aggregate.assign_object(model, products=[side], relating_object=roof)
 
 # ---- rooms -----------------------------------------------------------------------------
-for number, long_name, x0, x1 in (("0.01", "Living", WALL, 5.0), ("0.02", "Kitchen", 5.0 + PARTITION, 10.0 - WALL)):
-    space = make("IfcSpace", number, None, at(x0, WALL, 0.0), box(x1 - x0, length, CLEAR), predefined="INTERNAL")
+for number, long_name, x0, x1 in (
+    ("0.01", "Living", WALL, MIDDLE), ("0.02", "Kitchen", MIDDLE + PARTITION, LENGTH - WALL),
+):
+    space = make("IfcSpace", number, None, at(x0, WALL, 0.0), box(x1 - x0, inside_y, CLEAR), predefined="INTERNAL")
     space.LongName = long_name
     api.aggregate.assign_object(model, products=[space], relating_object=ground)
     areas = api.pset.add_qto(model, product=space, name="Qto_SpaceBaseQuantities")
-    api.pset.edit_qto(model, qto=areas, properties={"NetFloorArea": round((x1 - x0) * length, 3)})
+    api.pset.edit_qto(model, qto=areas, properties={"NetFloorArea": round((x1 - x0) * inside_y, 3)})
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "example_house.ifc"
+    if not path.lower().endswith(".ifc"):
+        sys.exit(f"{path} does not end with .ifc")  # writing model.ifczip would delete a model.ifc next to it
     model.write(path)
     print(f"{path}: {len(model.by_type('IfcElement'))} elements on {len(model.by_type('IfcBuildingStorey'))} storeys")

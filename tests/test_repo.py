@@ -142,4 +142,4 @@ def test_file_helpers_are_the_same_everywhere():
             if getattr(node, "name", None) in ("load", "results"):
                 copies[node.name].append(ast.get_source_segment(source, node))
     counted = {name: (len(every), len(set(every))) for name, every in copies.items()}
-    assert counted == {"load": (3, 1), "results": (4, 1)}
+    assert counted == {"load": (6, 1), "results": (4, 1)}

@@ -25,7 +25,9 @@ import ifcopenshell.api.owner
 import ifcopenshell.api.pset
 import ifcopenshell.guid
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.placement as placement_util
 import ifcopenshell.validate
+from ifctester import ids
 
 api = ifcopenshell.api
 
@@ -46,9 +48,10 @@ def command(*arguments, folder=None):
     ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "new.ifc", "--out", "model.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifczip"]),
+    ("ifc-create", "example_house", ["model.ifczip"]),
 ])
 def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
-    """The last one is a trap of IfcOpenShell: to write a zip, it writes model.ifc first and then deletes it."""
+    """The last two are a trap of IfcOpenShell: to write a zip, it writes model.ifc first and then deletes it."""
     model = tmp_path / "model.ifc"
     shutil.copy(house_file()[0], model)
     before = model.read_bytes()
@@ -60,7 +63,8 @@ def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
 
 @pytest.mark.parametrize("skill, name, arguments", [
     ("ifc", "takeoff", ["cut.ifc", "IfcWall"]), ("ifc", "compare", ["model.ifc", "cut.ifc"]),
-    ("ifc-anonymise", "anonymise", ["scan", "cut.ifc"]),
+    ("ifc", "snapshot", ["cut.ifc", "new.png"]), ("ifc-create", "check_model", ["cut.ifc"]),
+    ("ifc-ids", "prove_ids", ["rules.ids", "cut.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "cut.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "cut.ifc", "new.ifc"]),
 ])
 def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_path):
@@ -68,11 +72,14 @@ def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_pa
     text = pathlib.Path(house_file()[0]).read_bytes()
     (tmp_path / "model.ifc").write_bytes(text)
     (tmp_path / "cut.ifc").write_bytes(text[: text.rindex(b"\n", 0, len(text) * 98 // 100) + 1])
+    rules, walls = ids.Ids(title="Rules"), ids.Specification(name="Walls", ifcVersion=["IFC4"])
+    walls.applicability, rules.specifications = [ids.Entity("IFCWALL")], [walls]
+    rules.to_xml(str(tmp_path / "rules.ids"))
     count = "import ifcopenshell, sys; print(len(ifcopenshell.open(sys.argv[1]).by_type('IfcWall')))"
     opened = subprocess.run([sys.executable, "-c", count, "cut.ifc"], capture_output=True, text=True, cwd=tmp_path)
     assert (opened.returncode, opened.stdout, opened.stderr) == (0, "9\n", "")
     done = command(SKILLS / skill / "scripts" / f"{name}.py", *arguments, folder=tmp_path)
-    assert done.returncode == 1 and "cut.ifc was cut off" in done.stderr and not (tmp_path / "new.ifc").exists()
+    assert done.returncode == 1 and "cut.ifc was cut off" in done.stderr and not list(tmp_path.glob("new.*"))
 
 
 @pytest.mark.parametrize("skill, name, arguments", [
@@ -425,54 +432,122 @@ def builder(model):
     return b
 
 
-def tiny_door(b, ground, first, guids):
-    door = b.make("IfcDoor", "Tiny", ground, models.matrix(5, 4, 0))
-    b.shape(door, api.geometry.add_door_representation(b.m, context=b.body, overall_width=0.9, overall_height=2.1))
-
-
-def chair(b, storey, at, shape=True):
-    element = b.make("IfcFurniture", "Chair", storey, at)
-    return b.box(element, 0.5, 0.5, 0.9) if shape else element
-
-
 M = models.matrix
-MISTAKES = {
-    "nothing": (None, set()),
-    "a door in metres": (tiny_door, {"wrong size", "not in a wall", "schema"}),
-    "a chair on no storey": (lambda b, g, f, i: chair(b, None, M(3, 3, 0)), {"no container"}),
-    "a chair without a shape": (lambda b, g, f, i: chair(b, g, M(3, 3, 0), False), {"no shape"}),
-    "a chair of the wrong storey": (lambda b, g, f, i: chair(b, f, M(3, 3, -6)), {"wrong height"}),
-    "a storey without its elevation": (lambda b, g, f, i: setattr(f, "Elevation", 0.0), {"storey mismatch"}),
+
+
+def terrace_wall(b, storey, along=0.0, across=0.0, width=1.0):
+    """A wall on the terrace, 20 cm thick, and a door in it that may be in the wrong place or too wide."""
+    wall = b.wall("Wall", storey, M(22, 5, 0), 6, 0.2)
+    door = b.box(b.make("IfcDoor", "Door", storey, M(23 + along, 5.075 + across, 0)), width, 0.05, 2.1)
+    door.OverallWidth, door.OverallHeight = 1000.0, 2100.0
+    b.opening(wall, M(23, 4.9, 0), 1.0, 0.4, 2.1, door)
+    return wall, door
+
+
+def layered_wall(b, storey, thickness, offset=0.0):
+    """A wall whose type has layers of 30 cm, from the origin of the wall along local y."""
+    wall = b.make("IfcWall", "Wall", storey, M(22, 5, 0))
+    size = dict(length=4.0, height=2.7, thickness=thickness, offset=offset)
+    b.shape(wall, api.geometry.add_wall_representation(b.m, context=b.body, **size))
+    api.type.assign_type(b.m, related_objects=[wall], relating_type=named(b.m, "EXT-300", "IfcWallType"))
+
+
+def room(b, storey, name, at, x, y):
+    space = b.box(b.make("IfcSpace", name, at=at), x, y, 2.5)
+    api.aggregate.assign_object(b.m, products=[space], relating_object=storey)
+
+
+def cut_away(b, wall):
+    for x in (21, 24):
+        b.opening(wall, M(x, 4, -1), 3, 2, 5)
+
+
+def metre_door(b, storey):
+    door = b.make("IfcDoor", "Door", storey, M(25, 4, 0))
+    shape = api.geometry.add_door_representation(b.m, context=b.body, overall_width=0.9, overall_height=2.1)
+    b.shape(door, shape)
+
+
+thing = lambda b, cls, storey, at, *size: b.box(b.make(cls, "Thing", storey, at), *size)
+MISTAKES = {  # what is wrong: how to build it on a terrace beside the house (g and f are the storeys), what to report
+    "nothing": (lambda b, g, f: terrace_wall(b, g), []),
+    "a door in metres": (
+        lambda b, g, f: metre_door(b, g), ["not in a wall: Door", "schema", "wrong size: Door"]),
+    "a door height in metres": (
+        lambda b, g, f: setattr(terrace_wall(b, g)[1], "OverallHeight", 2.1), ["wrong size: Door"]),
+    "a chair on no storey": (
+        lambda b, g, f: thing(b, "IfcFurniture", None, M(23, 3, 0), 0.5, 0.5, 0.9), ["no container: Thing"]),
+    "a chair without a shape": (lambda b, g, f: b.make("IfcFurniture", "Chair", g, M(23, 3, 0)), ["no shape: Chair"]),
+    "a chair of the wrong storey": (
+        lambda b, g, f: thing(b, "IfcFurniture", f, M(23, 3, 0), 0.5, 0.5, 0.9), ["wrong height: Thing"]),
+    "a wall of the storey below": (lambda b, g, f: b.wall("Wall", g, M(3, 3, 3), 2, 0.1), ["wrong height: Wall"]),
+    "a storey without its elevation": (
+        lambda b, g, f: setattr(f, "Elevation", 0.0), ["storey mismatch: First Floor"]),
     "a window in no wall": (
-        lambda b, g, f, i: b.box(b.make("IfcWindow", "W", g, M(3, 3, 1)), 1, 0.05, 1),
-        {"not in a wall"},
-    ),
-    "an opening beside the wall": (
-        lambda b, g, f, i: b.opening(b.m.by_guid(i["south"]), M(5, 3, 0), 1, 0.5, 1),
-        {"hollow opening"},
-    ),
-    "a wall inside another": (lambda b, g, f, i: b.wall("Extra", g, M(2.6, 0, 0, 90), 4, 0.1), {"overlap"}),
+        lambda b, g, f: thing(b, "IfcWindow", g, M(23, 3, 1), 1, 0.05, 1), ["not in a wall: Thing"]),
+    "a door beside its wall": (lambda b, g, f: terrace_wall(b, g, across=0.2), ["not in a wall: Door"]),
+    "a door beside its opening": (lambda b, g, f: terrace_wall(b, g, along=0.3), ["not in a wall: Door"]),
+    "a door too wide for its opening": (lambda b, g, f: terrace_wall(b, g, width=1.6), ["not in a wall: Door"]),
+    "a second opening beside the wall": (
+        lambda b, g, f: b.opening(terrace_wall(b, g)[0], M(25, 5.4, 1), 1, 0.5, 1),
+        ["wrong opening: Opening in Wall"]),
+    "an opening larger than its wall": (
+        lambda b, g, f: b.opening(b.wall("Wall", g, M(22, 5, 0), 4, 0.2), M(21, 4, -1), 6, 2, 5),
+        ["wrong opening: Opening in Wall"]),
+    "two openings that leave nothing of the wall": (
+        lambda b, g, f: cut_away(b, b.wall("Wall", g, M(22, 5, 0), 4, 0.2)), ["no shape: Wall"]),
+    "an opening that is there twice": (
+        lambda b, g, f: b.opening(terrace_wall(b, g)[0], M(23, 4.9, 0), 1.0, 0.4, 2.1), ["twice: Opening in Wall"]),
+    "two walls that run to the same corner": (
+        lambda b, g, f: [b.wall("A", g, M(22, 5, 0), 4, 0.2), b.wall("B", g, M(22.2, 5, 0, 90), 4, 0.2)],
+        ["overlap: A"]),
+    "two walls that meet": (
+        lambda b, g, f: [b.wall("A", g, M(22, 5, 0), 4, 0.2), b.wall("B", g, M(22.2, 5.2, 0, 90), 4, 0.2)], []),
+    "a column inside a wall": (
+        lambda b, g, f: [b.wall("A", g, M(22, 5, 0), 4, 0.3), thing(b, "IfcColumn", g, M(23, 5.05, 0), 0.2, 0.2, 2.7)],
+        ["overlap: Thing"]),
+    "two rooms on top of each other": (
+        lambda b, g, f: [room(b, g, "A", M(22, 5, 0), 4, 4), room(b, g, "B", M(24, 6, 0), 4, 2)], ["overlap: A"]),
+    "a room that reaches into a wall": (
+        lambda b, g, f: [b.wall("Wall", g, M(22, 5, 0), 4, 0.2), room(b, g, "Room", M(22, 5.1, 0), 4, 4)],
+        ["overlap: Room"]),
+    "layers thicker than the wall": (lambda b, g, f: layered_wall(b, g, 0.2), ["wrong layers: Wall"]),
+    "layers beside the wall": (lambda b, g, f: layered_wall(b, g, 0.3, offset=-0.3), ["wrong layers: Wall"]),
     "two columns in one place": (
-        lambda b, g, f, i: [b.box(b.make("IfcColumn", "C", g, M(3, 3, 0)), 0.3, 0.3, 2.7) for _ in "ab"],
-        {"twice"},
-    ),
+        lambda b, g, f: [thing(b, "IfcColumn", g, M(23, 3, 0), 0.3, 0.3, 2.7) for _ in "ab"], ["twice: Thing"]),
     "a floating column": (
-        lambda b, g, f, i: b.box(b.make("IfcColumn", "C", g, M(3, 3, 0.5)), 0.3, 0.3, 2.0),
-        {"floating"},
-    ),
-    "a site outside the project": (lambda b, g, f, i: b.m.remove(b.m.by_type("IfcSite")[0].Decomposes[0]), {"schema"}),
+        lambda b, g, f: thing(b, "IfcColumn", g, M(23, 3, 0.5), 0.3, 0.3, 2.0), ["floating: Thing"]),
+    "a site outside the project": (lambda b, g, f: b.m.remove(b.m.by_type("IfcSite")[0].Decomposes[0]), ["schema"]),
 }
 
 
+def move(model, matrix):
+    """The whole building somewhere else, and turned."""
+    for product in model.by_type("IfcProduct"):
+        if product.ObjectPlacement and product.ObjectPlacement.PlacementRelTo is None:
+            now = placement_util.get_local_placement(product.ObjectPlacement).copy()
+            now[:3, 3] /= 1000
+            api.geometry.edit_object_placement(
+                model, product=product, matrix=matrix @ now, should_transform_children=True)
+
+
 @pytest.mark.parametrize("name", MISTAKES)
-def test_check_model_finds_exactly_the_mistake(name):
+def test_check_model_finds_exactly_the_mistake(name, monkeypatch):
+    """In a house along the axes, and in the same one turned by 30 degrees and 12 m above the sea."""
     plant, expected = MISTAKES[name]
-    model, facts = build(bare=True)
-    if plant:
-        storeys = {s.Name: s for s in model.by_type("IfcBuildingStorey")}
-        plant(builder(model), storeys["Ground Floor"], storeys["First Floor"], facts["guids"])
-    problems = quiet(program("ifc-create", "check_model").check, save(model, "mistake.ifc"))["problems"]
-    assert set(problems) == expected, problems
+    model, _ = build(bare=True)
+    b, (ground, first) = builder(model), (named(model, f"{n} Floor", "IfcBuildingStorey") for n in ("Ground", "First"))
+    b.box(b.make("IfcSlab", "Terrace", ground, M(20, 0, -0.25)), 20, 20, 0.25)
+    plant(b, ground, first)
+    for place in ("along the axes", "turned"):
+        if place == "turned":
+            move(model, M(500, 200, 12, 30))
+            expected = [problem for problem in expected if problem != "schema"]
+        if "schema" not in expected:  # all the rules of the schema take 5 seconds
+            monkeypatch.setattr(ifcopenshell.validate, "validate", lambda *_, **__: None)
+        problems = quiet(program("ifc-create", "check_model").check, save(model, "mistake.ifc"))["problems"]
+        found = [f"{kind}: {p['name']}" if "name" in p else kind for kind in problems for p in problems[kind]]
+        assert sorted(set(found)) == expected and len(found) == len(expected), (place, problems)
 
 
 @pytest.fixture(scope="module")
@@ -489,6 +564,29 @@ def test_example_house_is_sound(example):
     assert report["schema_check"] == "attributes and all schema rules"
     rows, takeoff = program("ifc", "takeoff").takeoff(example, "IfcWall")
     assert (len(rows), takeoff["totals"]["measured Volume"]["total"]) == (9, pytest.approx(54.14, abs=0.02))
+
+
+def test_example_house_has_the_brick_outside(example):
+    model = ifcopenshell.open(example)
+    walls = named(model, "EXT-365", "IfcWallType").Types[0].RelatedObjects
+    for wall in walls:
+        matrix = placement_util.get_local_placement(wall.ObjectPlacement)
+        assert matrix[:2, 1] @ ([5000, 4000] - matrix[:2, 3]) > 3000, f"{wall.Name}: y must point to the middle"
+    assert len(walls) == 8
+
+
+def test_example_house_follows_its_design(tmp_path):
+    text = (SKILLS / "ifc-create/scripts/example_house.py").read_text(encoding="utf-8")
+    for old, new in (
+        ("LENGTH, WIDTH = 10.0, 8.0", "LENGTH, WIDTH = 12.0, 9.0"), ("OVERHANG = 40.0, 0.5", "OVERHANG = 30.0, 0.5"),
+        ('"raw": "MILLIMETERS"', '"raw": "METERS"'), ("K = 1000.0", "K = 1.0"),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    (tmp_path / "house.py").write_text(text, encoding="utf-8")
+    command(tmp_path / "house.py", tmp_path / "house.ifc")
+    report = quiet(program("ifc-create", "check_model").check, str(tmp_path / "house.ifc"))
+    assert report["problems"] == {} and report["size_m"][:2] == [13.0, 10.0], "the roof covers the larger house"
 
 
 def polygon_area(points):
@@ -616,8 +714,6 @@ def rule_set():
 
 
 def test_prove_ids_verdicts():
-    from ifctester import ids
-
     model, _ = build()
     system = api.classification.add_classification(model, classification="Uniclass 2015")
     api.classification.add_reference(

@@ -482,6 +482,7 @@ def test_takeoff_puts_rooms_and_their_furniture_on_a_storey():
     api.aggregate.assign_object(b.m, products=[room], relating_object=b.storey)
     chair = drawn(b, "IfcFurniture", "Chair", rectangle(0, 0, 1, 1))
     api.spatial.assign_container(b.m, products=[chair], relating_structure=room)
+    b.done()
     assert element_util.get_container(chair).is_a("IfcSpace"), "why the skill passes ifc_class"
     path = save(b.m, "chair.ifc")
     for cls in ("IfcFurniture", "IfcSpace"):
@@ -756,6 +757,7 @@ def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
     part, it drops others that are nowhere near them. Here the last part is taken out of the shape by hand."""
     b = bench()
     drawn(b, "IfcFurniture", "whole", rectangle(0, 0, 1, 1), rectangle(2, 0, 3, 1), height=1.0)
+    b.done()
     path, helper = save(b.m, "parts.ifc"), program("ifc", "takeoff")
     assert takeoff(path, "IfcFurniture")[0][0]["measured Volume"] == 2.0
     draw = helper.shapes

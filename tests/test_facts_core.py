@@ -23,6 +23,7 @@ import ifcopenshell.api
 import ifcopenshell.api.aggregate
 import ifcopenshell.api.attribute
 import ifcopenshell.api.classification
+import ifcopenshell.api.owner
 import ifcopenshell.api.pset
 import ifcopenshell.api.root
 import ifcopenshell.api.spatial
@@ -246,6 +247,17 @@ def test_default_engine_is_wrong_on_surface_models_with_faces_turned_round():
     assert (default, fast) == (pytest.approx(1 / 3), pytest.approx(1.0))
 
 
+@pytest.mark.parametrize("engine, larger, left", [
+    ("opencascade", 0.0, 0.0), ("opencascade", 0.1, 1.62), ("cgal", 0.0, 0.0), ("cgal", 0.1, 0.0),
+])
+def test_default_engine_shows_a_wall_whole_that_its_opening_removes(engine, larger, left):
+    b = bench()
+    wall = b.wall("Wall", b.storey, models.matrix(), 3.0, 0.2)
+    b.opening(wall, models.matrix(-larger, -larger, -larger), *(x + 2 * larger for x in (3.0, 0.2, models.HEIGHT)))
+    b.done()
+    assert iterate(b.m, wall, engine) == [left]
+
+
 @pytest.mark.parametrize("engine", [FASTER, MIXED, "opencascade"])
 def test_no_engine_knows_the_thickness_of_a_centre_line(engine):
     """A sheet of 1 m by 1 m, bent along the middle: the thickness changes nothing."""
@@ -382,6 +394,7 @@ def test_which_storey():
     opening = b.opening(wall, models.matrix(1, 0, 3), 1, 1, 2)
     door = b.make("IfcDoor", "Door", upper)
     b.m.create_entity("IfcRelFillsElement", ifcopenshell.guid.new(), None, None, None, opening, door)
+    b.done()
     assert storey_of(door) == upper
     assert all(door in element_util.get_decomposition(storey) for storey in (b.storey, upper)), "counted twice"
 
@@ -450,6 +463,20 @@ def test_adding_a_material_or_classification_twice_makes_two():
     assert add_material() != add_material() and add_classification() != add_classification()
 
 
+def test_changes_are_signed_with_the_first_person_in_the_file(monkeypatch):
+    model, _ = build(bare=True)
+    wall, author = named(model, "Wall G South"), model.by_type("IfcPersonAndOrganization")[0]
+    signed = lambda: (wall.OwnerHistory.LastModifyingUser, wall.OwnerHistory.ChangeAction)
+    rename = lambda name: api.attribute.edit_attributes(model, product=wall, attributes={"Name": name})
+    rename("New")
+    assert signed() == (author, "MODIFIED")
+    person, firm = api.owner.add_person(model, family_name="B"), api.owner.add_organisation(model, name="C")
+    user = api.owner.add_person_and_organisation(model, person=person, organisation=firm)
+    monkeypatch.setattr(api.owner.settings, "get_user", lambda model: user)
+    rename("Newer")
+    assert signed() == (user, "MODIFIED") and user != author
+
+
 @pytest.mark.parametrize("edit", [
     lambda model, wall, other: api.attribute.edit_attributes(model, product=wall, attributes={"Name": "New"}),
     lambda model, wall, other: api.type.assign_type(model, related_objects=[wall], relating_type=other),
@@ -488,6 +515,7 @@ def test_another_type_changes_the_shape_of_a_window_but_not_its_size():
         api.type.assign_type(b.m, related_objects=[window], relating_type=kind)
         _, low, high = volumes(b.m, [window])[window.GlobalId]
         assert high[0] - low[0] == pytest.approx(width) and window.OverallWidth == 800.0
+    b.done()
 
 
 # ---- ifc/comparing.md ----------------------------------------------------------------------------

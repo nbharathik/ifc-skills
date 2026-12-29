@@ -74,6 +74,9 @@ Check signatures before use; they change between releases.
   U-value and layers of the old type, the thickness of a wall, and for a door or window
   the opening and `OverallWidth`, although its shape is now that of the new type. List
   these and ask.
+- The API signs every change with the first person and the first program that it finds in
+  the file, often those of the original author. Ask whose name to use, and first replace
+  the functions `owner.settings.get_user` and `owner.settings.get_application`.
 - Removing a storey or an aggregate parent orphans its children. Confirm every
   deletion and name what it orphans.
 - Let the API create GlobalIds; never copy one, and never change an existing

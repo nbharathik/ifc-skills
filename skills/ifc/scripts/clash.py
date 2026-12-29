@@ -321,7 +321,7 @@ def clash(path_a, query_a, path_b, query_b, tolerance=0.01, clearance=0.0):
         found[pair(a, b)] = found.get(pair(a, b)) or row("too close", a, b, distance=distance)
 
     rows = [r for r in found.values() if r]
-    rows.sort(key=lambda r: (r["result"], -(r["shared_m3"] or 0), r["distance_m"] or 0))
+    rows.sort(key=lambda r: (r["result"], -(r["shared_m3"] or 0), r["distance_m"] or 0, r["a"], r["b"]))
     clashes = [r for r in rows if r["result"] == "clash"]
     count = lambda values: dict(collections.Counter(values).most_common())
     report["results"] = count(r["result"] for r in rows)

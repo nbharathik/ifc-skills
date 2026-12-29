@@ -29,8 +29,10 @@ def request(s, payload, timeout=None):
         with socket.create_connection(("127.0.0.1", s["port"]), timeout=5) as sock:
             sock.settimeout(timeout)
             sock.sendall((json.dumps({**payload, "token": s["token"]}) + "\n").encode())
-            return dict(read_line(sock)) or {
-                "ok": False, "error": "Python ended without a message (as with exit code 139)"}
+            reply = {}
+            with contextlib.suppress(ConnectionError):  # on Windows, this is how the end of the other side looks
+                reply = dict(read_line(sock))
+            return reply or {"ok": False, "error": "Python ended without a message (as with exit code 139)"}
     except (OSError, TypeError, KeyError, ValueError):
         return {"ok": False, "error": "the fast mode server is not reachable"}
 

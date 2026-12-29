@@ -5,18 +5,19 @@
 Prints a JSON summary; --out writes every change. Read-only.
 
 Elements are matched by GlobalId, then by Tag, then by class, name and place, because
-some exporters write new GlobalIds every time. `matched_by` says how it went. Everything
-is compared in SI units, so a millimetre file and a metre file compare correctly.
-A change on a type is reported once, on the type, with the number of elements it affects.
-Shapes are compared after openings are cut, with a tolerance of 1 mm.
+some exporters write new GlobalIds every time. `matched_by` says how it went. Lengths,
+areas, volumes and masses are compared in SI units, so a millimetre file and a metre file
+compare correctly. New data on a type or a storey is reported once, there, and for a type
+with the number of elements it affects. Shapes are compared after openings are cut, and
+the openings on their own as well, with a tolerance of 1 mm.
 """
 
 import argparse
 import collections
 import json
+import math
 import multiprocessing
 import os
-import sys
 
 import numpy as np
 
@@ -24,6 +25,7 @@ import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.util.classification as classification_util
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.geolocation as geolocation_util
 import ifcopenshell.util.placement as placement_util
 import ifcopenshell.util.representation as representation_util
 import ifcopenshell.util.unit as unit_util
@@ -151,23 +153,30 @@ def shapes(model, elements, settings):
 
 class Model:
     def __init__(self, path, geometry=True):
-        self.path, self.file = path, ifcopenshell.open(path)
+        self.path, self.file = path, load(path)
         self.schema = ifcopenshell.ifcopenshell_wrapper.schema_by_name(self.file.schema_identifier)
         self.simple = {}  # class -> its plain attributes and the unit each is in
         f = self.file
-        self.factor = {kind: si_factor(unit_util.get_project_unit(f, kind)) for kind in UNIT_OF}
+        units = getattr(unit_util.get_unit_assignment(f), "Units", ())
+        self.units = {unit.UnitType: unit for unit in units if hasattr(unit, "UnitType")}
+        self.factor = {kind: si_factor(self.units.get(kind)) for kind in UNIT_OF}
         spatial = "IfcSpatialStructureElement" if f.schema == "IFC2X3" else "IfcSpatialElement"
         self.elements = [e for e in f.by_type("IfcElement") if not e.is_a("IfcFeatureElement")]
         self.items = [*self.elements, *f.by_type(spatial), *f.by_type("IfcTypeObject")]
         self.shapes = self.measure() if geometry else {}
 
     def measure(self):
-        """Entity id -> Shape, for everything that has one."""
+        """Entity id -> Shape, for everything that has one, and for what is cut out of it."""
         settings = ifcopenshell.geom.settings()
         settings.set("use-world-coords", True)
         settings.set("circle-segments", 64)  # with the default, round shapes come out up to 4 % too small
-        found = {shape.id: measured(shape.geometry) for shape in shapes(self.file, self.items, settings)}
+        cut = [relation.RelatedOpeningElement for relation in self.file.by_type("IfcRelVoidsElement")]
+        found = {shape.id: measured(shape.geometry) for shape in shapes(self.file, [*self.items, *cut], settings)}
         return {key: shape for key, shape in found.items() if shape}
+
+    def openings(self, item):
+        ids = [relation.RelatedOpeningElement.id() for relation in getattr(item, "HasOpenings", ())]
+        return [self.shapes[id_] for id_ in ids if id_ in self.shapes]
 
     def place(self, item):
         """Where the item is, in metres: the centre of its shape, or else its placement."""
@@ -199,11 +208,16 @@ class Model:
         yield name, values[0] if len(values) == 1 else values or None
 
     def to_si(self, value, measure, prop):
-        kind = kind_of(measure)
-        if kind is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        """In metres, square metres, cubic metres or kilograms. Other values stay as written, with their own unit."""
+        kind, own = kind_of(measure), getattr(prop, "Unit", None)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             return value
-        own = getattr(prop, "Unit", None)
-        return value * (si_factor(own) if own is not None and own.is_a("IfcNamedUnit") else self.factor[kind])
+        if kind:
+            return value * (si_factor(own) if own is not None and own.is_a("IfcNamedUnit") else self.factor[kind])
+        if own is None or alike(own, self.units.get(getattr(own, "UnitType", None))):
+            return value
+        names = (getattr(own, name, None) for name in ("Prefix", "Name", "Currency", "UnitType"))
+        return [value, " ".join(name for name in names if name)]
 
     def attributes(self, item):
         """Plain attributes such as Name, PredefinedType and OverallHeight, lengths in metres."""
@@ -329,7 +343,7 @@ def match(old, new):
     for x, ys in follow.items():
         if len(ys) == 1 and (y := ys.pop()) in right:
             pair(left[x], right[y], "its elements")
-    by(lambda i: (i.is_a(), i.Name) if i.Name and not i.is_a("IfcElement") else None, "name")
+    by(lambda i: None if i.is_a("IfcElement") else (i.is_a(), i.Name or ""), "name")
     return pairs, how, list(left.values()), list(right.values())
 
 
@@ -368,6 +382,14 @@ def drawn_alike(a, b):
     return alike(drawing(a), drawing(b))
 
 
+def in_numbers(shape):
+    return {
+        "size_m": [round(float(v), 3) for v in shape.box[1] - shape.box[0]],
+        "centre_m": [round(float(v), 4) for v in shape.centre], "area_m2": round(shape.area, 4),
+        **({"volume_m3": round(shape.volume, 4)} if shape.closed else {}),
+    }
+
+
 def shape_change(a, b):
     if a is None and b is None:
         return None
@@ -375,15 +397,66 @@ def shape_change(a, b):
         return "shape", "none" if a is None else "present", "none" if b is None else "present"
     size = np.sqrt(a.area)
     if abs(a.area - b.area) > TOLERANCE * size or abs(a.volume - b.volume) > TOLERANCE * a.area:
-        return "shape", *({
-            "size_m": [round(float(v), 3) for v in s.box[1] - s.box[0]], "area_m2": round(s.area, 4),
-            **({"volume_m3": round(s.volume, 4)} if s.closed else {}),
-        } for s in (a, b))
-    if np.abs(a.centre - b.centre).max() > TOLERANCE:
+        return "shape", in_numbers(a), in_numbers(b)
+    apart, spread = np.abs(a.centre - b.centre).max(), np.abs(a.spread - b.spread).max()
+    if apart > TOLERANCE and np.abs(a.box - b.box).max() > TOLERANCE:
         return "position", [round(float(v), 4) for v in a.centre], [round(float(v), 4) for v in b.centre]
-    if np.abs(a.spread - b.spread).max() > TOLERANCE * size:
+    if apart > TOLERANCE or spread > TOLERANCE * size:
         return "orientation", "as drawn before", "turned or mirrored in place"
     return None
+
+
+def opening_change(x, y, before, after):
+    """The openings that only one of the files has, if they leave a mark on the shape: some exporters make them deeper,
+    or draw the hole at once. Openings that stay in place or move with their element are the same."""
+    if not x or not y or (abs(x.area - y.area) < 1e-7 and np.abs(x.centre - y.centre).max() < 1e-7):
+        return None
+    found = None
+    for by in (0, y.box[0] - x.box[0]):
+        moved = [s._replace(centre=s.centre + by, box=s.box + by) for s in before]
+        gone = [in_numbers(s) for s, m in zip(before, moved) if all(shape_change(m, other) for other in after)]
+        fresh = [in_numbers(s) for s in after if all(shape_change(m, s) for m in moved)]
+        if not gone and not fresh:
+            return None
+        found = found or ("opening", gone, fresh)
+    return found
+
+
+def facts(model):
+    """What the report says about each file."""
+    f, metres = model.file, model.factor["LENGTHUNIT"]
+    place = geolocation_util.get_helmert_transformation_parameters(f)
+    if place and f.schema == "IFC2X3":
+        system = element_util.get_pset(f.by_type("IfcProject")[0], "ePSet_ProjectedCRS", "Name")
+    elif place:
+        system = getattr(f.by_type("IfcCoordinateOperation")[0].TargetCRS, "Name", None)
+    return {
+        "file": os.path.basename(model.path), "schema": f.schema_identifier, "metres_per_length_unit": metres,
+        "written_by": f.header.file_name.originating_system, "exported": f.header.file_name.time_stamp,
+        "elements": len(model.elements), "map": place and {
+            "system": system, "origin": [round(v, 4) for v in (place.e, place.n, place.h)],
+            "x_axis_degrees": round(math.degrees(math.atan2(place.xao, place.xaa)), 6),
+            "map_units_per_metre": round(place.scale / metres, 9),
+        },
+        "true_north_degrees": round(geolocation_util.get_true_north(f), 6),
+    }
+
+
+def tell_once(old, new, a, b, before, after, partner):
+    """Leave out what the type, the storey or the whole will say itself, such as its new name."""
+    storey = lambda item: element_util.get_container(item, should_get_direct=True)
+    for what, find in (("type", element_util.get_type), ("storey", storey), ("part of", element_util.get_aggregate)):
+        x, y = find(a), find(b)
+        if x is None or y is None:
+            continue
+        if partner.get(x.id()) == y.id():
+            del before[what], after[what]
+            if what == "type":  # it also tells its layers, unless the element has its own
+                if same(old.material(x), before["material"]) and same(new.material(y), after["material"]):
+                    del before["material"], after["material"]
+        elif what == "type" and same(x.Name, y.Name):  # another type with the same name: say what is different
+            for facts, model, type_ in ((before, old, x), (after, new, y)):
+                facts.update((f"type.{k}", v) for k, v in model.describe(type_).items() if k != "attribute.Tag")
 
 
 def compare(old_path, new_path, geometry=True):
@@ -391,21 +464,27 @@ def compare(old_path, new_path, geometry=True):
     pairs, how, gone, fresh = match(old, new)
     changes, moves, redrawn = [], collections.Counter(), collections.Counter()
     same_units = alike(*(tuple(model.file.by_type("IfcUnitAssignment")) for model in (old, new)))
+    partner = {a.id(): b.id() for a, b in pairs}
     for a, b in pairs:
         before, after = old.describe(a), new.describe(b)
+        if not a.is_a("IfcTypeObject"):
+            tell_once(old, new, a, b, before, after, partner)
         found = [(k, before.get(k), after.get(k)) for k in {**before, **after} if not same(before.get(k), after.get(k))]
-        if geometry:
-            x, y = old.shapes.get(a.id()), new.shapes.get(b.id())
-            moved = shape_change(x, y)
-            if moved and not (moved[0] == "shape" and same_units and drawn_alike(a, b)):
-                found.append(moved)
-                was, now = (drawn_as(a), drawn_as(b)) if moved[0] == "shape" and x and y else (None, None)
-                if was and now and not was & now:
-                    moved[1]["drawn_as"], moved[2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
-                    redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
-                if moved[0] == "position":
-                    moves[tuple(round(y - x, 2) for x, y in zip(moved[1], moved[2]))] += 1
-        elif not a.is_a("IfcTypeObject"):
+        x, y = old.shapes.get(a.id()), new.shapes.get(b.id())
+        moved, cut = shape_change(x, y), opening_change(x, y, old.openings(a), new.openings(b))
+        if (moved or cut) and same_units and drawn_alike(a, b):
+            moved = cut = None
+        if moved and not (cut and moved[0] == "orientation"):
+            found.append(moved)
+            was, now = (drawn_as(a), drawn_as(b)) if moved[0] == "shape" and x and y else (None, None)
+            if was and now and not was & now:
+                moved[1]["drawn_as"], moved[2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
+                redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
+            if moved[0] == "position":
+                moves[tuple(round(y - x, 2) for x, y in zip(moved[1], moved[2]))] += 1
+        if cut:
+            found.append(cut)
+        if not x and not y and not a.is_a("IfcTypeObject"):  # without a shape, only the placement tells
             p, q = old.place(a), new.place(b)
             if p is not None and q is not None and np.abs(p - q).max() > TOLERANCE:
                 found.append(("position", [round(float(v), 4) for v in p], [round(float(v), 4) for v in q]))
@@ -436,6 +515,12 @@ def compare(old_path, new_path, geometry=True):
                         "design, so look at one before you report them.")
     if old.factor["LENGTHUNIT"] != new.factor["LENGTHUNIT"]:
         warnings.append("The two files use different length units. Values were compared in SI units.")
+    others = old.units.keys() & new.units.keys() - {*UNIT_OF, "USERDEFINED"}
+    if others := sorted(kind for kind in others if not alike(old.units[kind], new.units[kind])):
+        warnings.append(f"The two files use different units for {others}. These values were compared as written.")
+    about = [facts(model) for model in (old, new)]
+    if any(about[0][key] != about[1][key] for key in ("map", "true_north_degrees")):
+        warnings.append("The georeferencing of the two files differs: see `map` and `true_north_degrees` of both.")
     for model in (old, new):
         twice = sum(n for n in collections.Counter(i.GlobalId for i in model.items).values() if n > 1)
         if twice:
@@ -446,16 +531,6 @@ def compare(old_path, new_path, geometry=True):
         a.is_a() for a, b in pairs if a.id() in old.shapes and b.id() not in new.shapes)
     if lost:
         warnings.append(f"These had a shape in the old file and have none in the new one: {dict(lost)}")
-
-    def facts(model):
-        f = model.file
-        conversion = f.by_type("IfcMapConversion") if f.schema != "IFC2X3" else []
-        return {
-            "file": os.path.basename(model.path), "schema": f.schema_identifier,
-            "metres_per_length_unit": model.factor["LENGTHUNIT"], "written_by": f.header.file_name.originating_system,
-            "exported": f.header.file_name.time_stamp, "elements": len(model.elements),
-            "map_origin": [conversion[0].Eastings, conversion[0].Northings] if conversion else None,
-        }
 
     def brief(item):
         return {"GlobalId": item.GlobalId, "class": item.is_a(), "name": item.Name}
@@ -474,31 +549,46 @@ def compare(old_path, new_path, geometry=True):
     for fact, count in what.items():
         kinds[fact.split(".")[0]] += count
     return {
-        "old": facts(old), "new": facts(new), "matched_by": dict(how),
+        "old": about[0], "new": about[1], "matched_by": dict(how),
         "added": len(fresh), "deleted": len(gone), "changed": len(changes), "unchanged": kept - len(changes),
         "added_by_class": dict(collections.Counter(i.is_a() for i in fresh).most_common()),
         "deleted_by_class": dict(collections.Counter(i.is_a() for i in gone).most_common()),
         "types": {"added": len(new_types), "deleted": len(old_types), "changed": len(on_types)},
         "changes_by_kind": dict(kinds.most_common()), "most_changed": dict(what.most_common(12)),
         "warnings": warnings,
-        "not_compared": ["port connections", "schedules and costs", "colours and layers"]
-        + ([] if geometry else ["shapes and opening sizes"]),
+        "not_compared": [*([] if geometry else ["shapes and openings"]), "grids, alignments and annotations",
+                         "port connections", "schedules and costs", "colours and layers", "documents",
+                         "properties of materials", "linings and panels of doors and windows"],
         "added_items": [brief(i) for i in fresh], "deleted_items": [brief(i) for i in gone],
         "changed_items": changes, "changed_types": on_types,
         "added_types": [brief(i) for i in new_types], "deleted_types": [brief(i) for i in old_types],
     }
 
 
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    return ifcopenshell.open(path)
+
+
 def results(path):
-    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    """A file to write results to, and its folder. A model is refused, because it may be the user's only copy."""
     if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
         raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(folder, ".gitignore")
+    if os.path.basename(folder) == ".ifc-skills" and not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")  # nothing in this folder belongs into git
     return path
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("old")
     parser.add_argument("new")
@@ -506,10 +596,12 @@ if __name__ == "__main__":
     parser.add_argument("--no-geometry", action="store_true", help="faster; misses changed shapes and openings")
     parser.add_argument("--limit", type=int, default=10, help="how many of each kind to print")
     args = parser.parse_args()
+    answer = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="replace")
+    os.dup2(2, 1)  # IfcOpenShell 0.9.0 prints notes about some shapes, which must not end up in the answer
     report = compare(args.old, args.new, not args.no_geometry)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, default=str, ensure_ascii=False)
     for key in ("added_items", "deleted_items", "changed_items", "changed_types", "added_types", "deleted_types"):
         report[key] = report[key][: args.limit]
-    print(json.dumps(report, indent=1, default=str, ensure_ascii=False))
+    print(json.dumps(report, indent=1, default=str, ensure_ascii=False), file=answer, flush=True)

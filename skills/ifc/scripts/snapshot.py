@@ -21,6 +21,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 import struct
 import zlib
 
@@ -316,9 +317,15 @@ def draw(
 
 
 def results(path):
-    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    """A file to write results to, and its folder. A model is refused, because it may be the user's only copy."""
     if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
         raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(folder, ".gitignore")
+    if os.path.basename(folder) == ".ifc-skills" and not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")  # nothing in this folder belongs into git
     return path
 
 

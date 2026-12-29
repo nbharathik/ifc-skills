@@ -57,6 +57,36 @@ def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
     assert done.returncode and "Traceback" not in done.stderr and "model" in done.stderr, done.stderr
 
 
+@pytest.mark.parametrize("skill, name, arguments", [
+    ("ifc", "takeoff", ["cut.ifc", "IfcWall"]), ("ifc", "compare", ["model.ifc", "cut.ifc"]),
+    ("ifc-anonymise", "anonymise", ["scan", "cut.ifc"]),
+    ("ifc-anonymise", "anonymise", ["clean", "cut.ifc", "new.ifc"]),
+])
+def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_path):
+    """IfcOpenShell opens what is left of a broken download, says nothing, and finds no walls on any storey."""
+    text = pathlib.Path(house_file()[0]).read_bytes()
+    (tmp_path / "model.ifc").write_bytes(text)
+    (tmp_path / "cut.ifc").write_bytes(text[: text.rindex(b"\n", 0, len(text) * 98 // 100) + 1])
+    count = "import ifcopenshell, sys; print(len(ifcopenshell.open(sys.argv[1]).by_type('IfcWall')))"
+    opened = subprocess.run([sys.executable, "-c", count, "cut.ifc"], capture_output=True, text=True, cwd=tmp_path)
+    assert (opened.returncode, opened.stdout, opened.stderr) == (0, "9\n", "")
+    done = command(SKILLS / skill / "scripts" / f"{name}.py", *arguments, folder=tmp_path)
+    assert done.returncode == 1 and "cut.ifc was cut off" in done.stderr and not (tmp_path / "new.ifc").exists()
+
+
+@pytest.mark.parametrize("skill, name, arguments", [
+    ("ifc", "takeoff", ["model.ifc", "IfcColumn", "--out"]), ("ifc", "compare", ["model.ifc", "model.ifc", "--out"]),
+    ("ifc", "snapshot", ["model.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out"]),
+])
+def test_programs_make_the_folder_for_their_results(skill, name, arguments, tmp_path):
+    shutil.copy(house_file()[0], tmp_path / "model.ifc")
+    for folder in (".ifc-skills", "elsewhere"):
+        command(SKILLS / skill / "scripts" / f"{name}.py", *arguments, f"{folder}/result", folder=tmp_path)
+        assert (tmp_path / folder / "result").stat().st_size
+    assert (tmp_path / ".ifc-skills/.gitignore").read_text() == "*\n"
+    assert not (tmp_path / "elsewhere/.gitignore").exists(), "a folder of the user is not changed"
+
+
 # ---- ifc/scripts/snapshot.py ---------------------------------------------------------------------
 
 
@@ -712,7 +742,8 @@ def test_anonymise_can_keep_groups_and_change_ids():
     wall = model.by_type("IfcWall")[0]
     notes = element_util.get_pset(wall, "Notes")
     assert notes["IfcGUID"] == wall.GlobalId, "some programs write the id a second time"
-    assert notes["Both"] == f"{wall.GlobalId}|{model.by_type('IfcWall')[1].GlobalId}" and wall.Tag == as_uuid(wall).upper()
+    assert notes["Both"] == f"{wall.GlobalId}|{model.by_type('IfcWall')[1].GlobalId}"
+    assert wall.Tag == as_uuid(wall).upper()
     assert report["still_present"] == {}
     assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(source)
 

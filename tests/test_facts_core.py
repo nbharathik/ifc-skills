@@ -590,9 +590,7 @@ def test_extract_by_deleting_keeps_everything_else():
         api.root.remove_product(model, product=model.by_guid(guid))
     report = change(path, model)
     assert report["deleted"] == len(unwanted) > 5 and report["added"] == 0
-    assert (
-        report["changed"] == 0 and not report["warnings"] and report["old"]["map_origin"] == report["new"]["map_origin"]
-    )
+    assert report["changed"] == 0 and not report["warnings"] and report["old"]["map"] == report["new"]["map"]
 
 
 @pytest.mark.skipif(VERSION < (0, 8, 5), reason="can end Python on 0.8.4, as the guide says")

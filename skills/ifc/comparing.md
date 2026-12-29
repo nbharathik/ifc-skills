@@ -9,11 +9,11 @@ Run `scripts/compare.py` from this skill's folder. It is read-only:
 python <skill folder>/scripts/compare.py old.ifc new.ifc --out .ifc-skills/changes.json
 ```
 
-It matches elements by GlobalId, then by Tag, then by class, name and place;
+It matches elements by GlobalId, then by Tag, then by class, name and place, and
 compares attributes, properties, quantities, types, materials, storeys, groups,
-classifications and real shapes with their openings cut; and converts both files
-to SI units first. `--no-geometry` is faster but misses changed shapes and
-opening sizes.
+classifications and real shapes with their openings cut. Lengths, areas, volumes and
+masses are converted to SI units first. `--no-geometry` is faster but misses changed
+shapes and openings.
 
 **Read the report in this order:**
 
@@ -22,16 +22,17 @@ opening sizes.
    added" as a design change.
 2. `matched_by`. Mostly `Tag` or `place` means the exporter writes new GlobalIds
    on every export.
-3. `added`, `deleted`, and `changes_by_kind`: shape, position, storey, type,
-   material, property.
+3. `added`, `deleted`, and `changes_by_kind`: shape, opening, position, storey,
+   type, material, property.
 4. `most_changed`. One fact that changed on hundreds of elements is almost always
    an export setting. Give it one sentence, not hundreds of rows.
-5. `types`. A change on a type is counted once, with `elements_affected`.
+5. `types`. A change on a type or a storey is counted once, there, and not again on
+   every element. For a type, `elements_affected` says how many it reaches.
 6. `not_compared`. Pass this on when the user asks about those things.
 
 The file from `--out` has every change with old and new values and GlobalIds. For
-a changed shape these are its size along x, y and z, its area, and its volume if
-the shape is closed.
+a changed shape these are its size along x, y and z, its centre, its area, and its
+volume if the shape is closed. For an opening they list what only one file has.
 
 **Report what a person would act on first**: what is gone, new, moved or resized,
 by class and storey; then changed data; then export noise in one line. Give the

@@ -10,10 +10,10 @@ python <skill folder>/scripts/takeoff.py model.ifc IfcWall --by type --out walls
 ```
 
 It reads the stored quantities and measures the shapes with their openings cut:
-the volume of everything, and the area of walls, slabs, coverings, plates and
-roofs. It converts everything to metres, leaves out parts whose parent is already
-counted, and flags stored numbers that cannot be right. `--by` takes `type`,
-`storey` or `material`.
+the volume of everything, the area of walls, slabs, coverings, plates and roofs,
+and the floor area of rooms. It converts everything to metres, leaves out parts
+whose parent is already counted, and flags stored numbers that cannot be right.
+`--by` takes `type`, `storey` or `material`.
 
 **Read the report in this order:**
 
@@ -49,14 +49,15 @@ measuring the shapes gives 5,505 m²."
   appear in two discipline models.
 - Material volumes come from layers: area times `LayerThickness`. An element with
   one material name and no layers cannot be split.
-- Rooms: use `Qto_SpaceBaseQuantities.NetFloorArea`. If it is missing, measure
-  with `ifcopenshell.util.shape.get_footprint_area(shape.geometry)`. Neither
-  follows a national rule such as DIN 277 by itself; say that when it matters.
+- Rooms: use `Qto_SpaceBaseQuantities.NetFloorArea`, or the measured area if it is
+  missing. Neither follows a national rule such as DIN 277 by itself; say that when
+  it matters.
 - Reinforcement: a weight that is not stored is the measured volume times 7,850 kg/m³.
   Say that the density is an assumption, and take the volume from the script: your own
   code gets bars wrong (`geometry.md`).
 - Doors and windows: count by type, and take `OverallWidth` and `OverallHeight`
-  from the element. They are in project units.
+  from the element. They are in project units. Look at every door that is wider than
+  high: some exporters swap the two.
 - Waste, laps, formwork and reinforcement are not in the model. Do not add them
   unless asked, and then as a separate line.
 
@@ -74,6 +75,6 @@ ifc5d.qto.edit_qtos(model, results)
 - Values are in the project's own units.
 - Elements it has no rule for are missing from `results`, among them many doors
   and proxies. Report `len(results)` of `len(elements)`.
-- Its `NetSideArea` and `GrossSideArea` have the layer problem described above.
-  Check them against `takeoff.py` before writing, and leave them out if they
-  disagree.
+- Its side areas have the layer problem described above, and some of its volumes are
+  wrong too. Check both against `takeoff.py` before writing, and leave them out if
+  they disagree.

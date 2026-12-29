@@ -508,7 +508,7 @@ def wash(model, terms=(), properties=(), keep=()):
 
 
 def scan(path):
-    model = ifcopenshell.open(path)
+    model = load(path)
     schema = model.schema
     found, _, look, _, _ = wash(model)  # in memory only, to see what would be left
     decide, others = to_decide(model, look)
@@ -529,7 +529,7 @@ def clean(path, output, terms=(), properties=(), keep=(), new_ids=False):
         raise SystemExit(f"Unknown group {sorted(unknown)}. Groups: {', '.join(GROUPS)}")
     if any(not term.partition("=")[0].strip() for term in terms):
         raise SystemExit('A --term starts with the word to replace: --term "old=new"')
-    model = ifcopenshell.open(path)
+    model = load(path)
     before = {"elements": len(model.by_type("IfcElement")), "properties": len(model.by_type("IfcProperty"))}
     found, swaps, look, elsewhere, asked = wash(model, terms, properties, keep)
     if "project" not in keep:
@@ -606,21 +606,26 @@ def shortened(report, limit=40, names=150):
     return short
 
 
-def private(path):
-    """Make the folder of a file that must not be shared. Git ignores everything in `.ifc-skills/`."""
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    return ifcopenshell.open(path)
+
+
+def results(path):
+    """A file to write results to, and its folder. A model is refused, because it may be the user's only copy."""
+    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
+        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     ignore = os.path.join(folder, ".gitignore")
     if os.path.basename(folder) == ".ifc-skills" and not os.path.exists(ignore):
         with open(ignore, "w", encoding="utf-8") as f:
-            f.write("*\n")
-    return path
-
-
-def results(path):
-    """A file to write results to. A model is refused, because it may be the user's only copy."""
-    if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
-        raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+            f.write("*\n")  # nothing in this folder belongs into git
     return path
 
 
@@ -641,14 +646,13 @@ if __name__ == "__main__":
     for each in (look, wipe):
         each.add_argument("--out", type=results)
     args = parser.parse_args()
-    out = private(args.out) if args.out else None
     if args.command == "scan":
         report = scan(args.model)
     else:
         groups = tuple(g.strip() for g in args.keep.split(",") if g.strip())
         report = clean(args.model, args.output, args.term, args.property, groups, args.new_ids)
-    if out:
-        with open(out, "w", encoding="utf-8") as f:
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=1, ensure_ascii=False)
     print(json.dumps(shortened(report), indent=1, ensure_ascii=False))
     sys.exit(1 if report.get("still_present") else 0)

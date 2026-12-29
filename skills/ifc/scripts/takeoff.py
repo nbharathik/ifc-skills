@@ -7,8 +7,9 @@ metres, square metres, cubic metres and kilograms, whatever units the file uses.
 
 For every element it reads the stored quantities and measures the volume of the shape,
 after openings are cut. For walls, slabs, coverings, plates and roofs it also measures the
-area, as seen along the thin direction. It flags what cannot be right: a net value larger
-than the gross one, a stored area or volume that disagrees with the shape, a zero.
+area, as seen along the thin direction, and for rooms the floor area. It flags what cannot
+be right: a net value larger than the gross one, a stored area or volume that disagrees
+with the shape, a zero.
 Exporters do write such values, so read `flags` before quoting a total.
 """
 
@@ -18,7 +19,7 @@ import csv
 import json
 import math
 import multiprocessing
-import sys
+import os
 
 import numpy as np
 import shapely
@@ -104,7 +105,30 @@ def same(a, b):
     return abs(a - b) <= max(SAME * b, 0.002)
 
 
-def enclosed(faces, corners):
+def outwards(faces, corners, normals, items):
+    """Turn back every body of an element that is drawn inside out, or its volume would be subtracted from the rest.
+
+    A body inside another one of the same item is a hollow space, so it is turned only together with that one."""
+    part = np.arange(faces.max() + 1)
+    while (part[faces] != part[faces[:, :1]]).any():  # what hangs together gets the same number
+        np.minimum.at(part, faces, part[faces].min(1)[:, None])
+        part = part[part]
+    numbers, body_of = np.unique(part[faces[:, 0]], return_inverse=True)
+    volumes = np.bincount(body_of, np.einsum("ij,ij->i", corners.mean(1), normals))
+    if (volumes < 0).any():
+        bodies = [np.flatnonzero(body_of == n) for n in range(len(numbers))]
+        boxes = [(corners[b].min((0, 1)), corners[b].max((0, 1)), items[b[0]]) for b in bodies]
+        turned = {}
+        for n in sorted(range(len(bodies)), key=lambda n: -(boxes[n][1] - boxes[n][0]).sum()):  # the outer ones first
+            low, high, item = boxes[n]
+            around = [o for o in turned if boxes[o][2] == item
+                      and (boxes[o][0] <= low).all() and (boxes[o][1] >= high).all()]
+            turned[n] = turned[around[0]] if around else volumes[n] < 0
+            if turned[n]:
+                normals[bodies[n]] *= -1
+
+
+def enclosed(faces, corners, items):
     """The area vector of every triangle, and the volume inside, or None for a surface that is not closed.
 
     Before 0.9, IfcOpenShell turns one end cap of each swept disk inwards. Reinforcing bars are swept disks, and the
@@ -116,6 +140,7 @@ def enclosed(faces, corners):
             edges, times = np.unique(faces.ravel() * count + np.roll(faces, -1, axis=1).ravel(), return_counts=True)
             rim = edges[times > 1]
             normals[np.isin(faces, [rim // count, rim % count]).all(1)] *= -1
+        outwards(faces, corners, normals, items)
         moment = corners.mean(1).T @ normals  # for a closed surface: the volume times the unit matrix
         volume = abs(np.trace(moment)) / 3
         if volume > 1e-9 and abs(abs(moment) - volume * np.eye(3)).max() <= SAME * volume:
@@ -244,15 +269,16 @@ def measure(model, elements, quantities, metres):
         if len(faces):
             vertices = np.array(geometry.verts, dtype=float).reshape(-1, 3)
             corners = vertices[faces] - vertices.mean(0)
-            normals, volume = enclosed(faces, corners)
+            normals, volume = enclosed(faces, corners, np.array(geometry.item_ids))
             if volume is None or incomplete(model, element, geometry):
                 found[shape.id] = OPEN
             else:
                 surface = np.linalg.norm(normals, axis=1).sum()
-                area, how = (None,) * 4, ""
-                if any(map(element.is_a, FLAT)):
+                area, how, up = (None,) * 4, "", shape_util.get_shape_matrix(shape)[2, :3]
+                if element.is_a("IfcSpace"):
+                    area, how = (abs(normals @ up).sum() / 2,) * 3 + (None,), "floor of the room, seen from above"
+                elif any(map(element.is_a, FLAT)):
                     declared, where = declared_thickness(element, quantities[shape.id], metres)
-                    up = shape_util.get_shape_matrix(shape)[2, :3]
                     flat, how = main_face(element, corners, normals, volume, up, declared), "main face of the shape"
                     if flat:
                         area = flat
@@ -278,16 +304,24 @@ def check(quantities, shape, declared, where):
             wrong.append((("Net" + what, "Gross" + what), f"Net{what} is larger than Gross{what}"))
     if shape.volume:
         net, gross = value("NetVolume"), value("GrossVolume")
-        if net is not None and abs(net - shape.volume) > max(DISAGREE * shape.volume, 1e-3):
+        if net is not None and abs(net - shape.volume) > max(DISAGREE * shape.volume, 2e-6):
             wrong.append((("NetVolume",), "stored NetVolume disagrees with the shape"))
         if gross is not None and gross > 3 * shape.volume + 1e-3:
             wrong.append((("GrossVolume",), "stored GrossVolume is over 3 times the shape"))
+        if gross and gross < (1 - DISAGREE) * shape.volume - 2e-6:
+            wrong.append((("GrossVolume",), "stored GrossVolume is smaller than the shape"))
+        for name in ("OuterSurfaceArea", "GrossSurfaceArea", "NetSurfaceArea"):
+            if value(name) and value(name) > 1.5 * shape.surface:
+                wrong.append(((name,), f"stored {name} is larger than the surface of the shape"))
     if shape.area:
         least, most = shape.least * (1 - DISAGREE) - 1e-3, shape.most * (1 + DISAGREE) + 1e-3
         for name in ("NetSideArea", "NetArea"):
             if value(name) and abs(value(name) - shape.surface) < 0.01 * shape.surface:
                 wrong.append(((name,), f"stored {name} is the whole surface: front, back and edges"))
             elif value(name) and not least <= value(name) <= most:
+                wrong.append(((name,), f"stored {name} disagrees with the shape"))
+        for name in ("NetFloorArea", "GrossFloorArea"):  # to the middle of the walls or to their face
+            if value(name) and not 0.5 * shape.area < value(name) < 1.5 * shape.area:
                 wrong.append(((name,), f"stored {name} disagrees with the shape"))
         for name in ("GrossSideArea", "GrossArea"):
             if value(name) and value(name) < least:
@@ -300,8 +334,20 @@ def check(quantities, shape, declared, where):
     return wrong
 
 
+def storey_of(element):
+    """The storey an element is on. A chair stands in a room, and a room is part of a storey."""
+    return element_util.get_container(element, ifc_class="IfcBuildingStorey") or next(
+        (whole for whole in wholes(element) if whole.is_a("IfcBuildingStorey")), None)
+
+
+def wholes(element):
+    """What the element is part of, what that is part of, and so on."""
+    while (element := element_util.get_aggregate(element)) is not None:
+        yield element
+
+
 def takeoff(path, ifc_class, by="type"):
-    model = ifcopenshell.open(path)
+    model = load(path)
     factors = {kind: si_factor(unit_util.get_project_unit(model, kind)) for kind in UNITS}
     every = model.by_type(ifc_class)
     selected = [e for e in every if not e.is_a("IfcFeatureElement")]
@@ -312,13 +358,12 @@ def takeoff(path, ifc_class, by="type"):
     # A roof and its slabs, or a wall and its parts, must not be counted twice.
     inside, empty = set(), set()
     for element in selected:
-        parent = element_util.get_aggregate(element)
-        while parent is not None:
-            if parent.id() in ids:
-                bare = parent.id() not in shapes and not quantities[parent.id()]
-                (empty if bare else inside).add(parent.id() if bare else element.id())
-                break
-            parent = element_util.get_aggregate(parent)
+        for whole in wholes(element):
+            if whole.id() in ids:
+                if whole.id() in shapes or quantities[whole.id()]:
+                    inside.add(element.id())
+                    break
+                empty.add(whole.id())
     counted = [e for e in selected if e.id() not in inside | empty]
 
     rows, doubts, flags = [], {}, collections.defaultdict(list)
@@ -326,7 +371,7 @@ def takeoff(path, ifc_class, by="type"):
     for element in counted:
         numbers, shape = quantities[element.id()], shapes.get(element.id())
         type_ = element_util.get_type(element)
-        storey = element_util.get_container(element, ifc_class="IfcBuildingStorey")  # not the room of a chair
+        storey = storey_of(element)
         row = {
             "GlobalId": element.GlobalId, "class": element.is_a(), "name": element.Name,
             "type": type_.Name if type_ else "no type", "storey": storey.Name if storey else "no storey",
@@ -361,7 +406,7 @@ def takeoff(path, ifc_class, by="type"):
         for name in adds:
             values = [r[name] for r in group if name in r]
             if values:
-                out[name] = {"total": round(sum(values), 3), "from": len(values)}
+                out[name] = {"total": round(sum(values), 6), "from": len(values)}
                 flagged = sum(name in doubts[id(r)] for r in group)
                 if flagged:
                     out[name]["flagged"] = flagged
@@ -375,9 +420,12 @@ def takeoff(path, ifc_class, by="type"):
     for r in rows:
         groups[r[by]].append(r)
     notes = []
+    if unit_util.get_project_unit(model, "LENGTHUNIT") is None:
+        notes.append("the file names no unit of length, so its numbers were taken as metres")
     if len(every) > len(selected):
-        notes.append(f"{len(every) - len(selected)} openings and other features are left out, because they are cut out "
-                     "of another element or added to it")
+        notes.append(f"{len(every) - len(selected)} openings and other features are left out")
+    if grown := sum(bool(getattr(e, "HasProjections", ())) for e in counted):
+        notes.append(f"{grown} elements have projections, which are not in the measured numbers")
     if inside:
         notes.append(f"{len(inside)} parts are left out because the element they belong to is counted")
     if empty:
@@ -403,16 +451,30 @@ def takeoff(path, ifc_class, by="type"):
     }
 
 
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off, and then says nothing about what is missing."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    return ifcopenshell.open(path)
+
+
 def results(path):
-    """A file to write results to. A model is refused, because it may be the user's only copy."""
+    """A file to write results to, and its folder. A model is refused, because it may be the user's only copy."""
     if path.lower().endswith((".ifc", ".ifczip", ".ifcxml")):
         raise argparse.ArgumentTypeError(f"{path} is a model, and results must not replace it")
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(folder, ".gitignore")
+    if os.path.basename(folder) == ".ifc-skills" and not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")  # nothing in this folder belongs into git
     return path
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("model")
     parser.add_argument("ifc_class")
@@ -420,6 +482,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=results, help="write one row per element to this CSV file")
     parser.add_argument("--limit", type=int, default=20, help="how many groups to print")
     args = parser.parse_args()
+    answer = os.fdopen(os.dup(1), "w", encoding="utf-8", errors="replace")
+    os.dup2(2, 1)  # IfcOpenShell 0.9.0 prints notes about some shapes, which must not end up in the answer
     table, report = takeoff(args.model, args.ifc_class, args.by)
     if args.out:
         columns = list(dict.fromkeys(k for r in table for k in r if k != "flags")) + ["flags"]
@@ -429,4 +493,4 @@ if __name__ == "__main__":
             writer.writerows(table)
     report["groups_not_shown"] = max(0, len(report["groups"]) - args.limit)
     report["groups"] = report["groups"][: args.limit]
-    print(json.dumps(report, indent=1, ensure_ascii=False))
+    print(json.dumps(report, indent=1, ensure_ascii=False), file=answer, flush=True)

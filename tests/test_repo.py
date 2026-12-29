@@ -131,3 +131,15 @@ def test_shape_helper_is_the_same_everywhere():
             for name in names:
                 copies[name].append(parts[name])
     assert {name: (len(every), len(set(every))) for name, every in copies.items()} == dict.fromkeys(names, (4, 1))
+
+
+def test_file_helpers_are_the_same_everywhere():
+    """load() refuses a model that was cut off, and results() never lets a program write over a model."""
+    copies = collections.defaultdict(list)
+    for path in PROGRAMS:
+        source = path.read_text(encoding="utf-8")
+        for node in ast.parse(source).body:
+            if getattr(node, "name", None) in ("load", "results"):
+                copies[node.name].append(ast.get_source_segment(source, node))
+    counted = {name: (len(every), len(set(every))) for name, every in copies.items()}
+    assert counted == {"load": (3, 1), "results": (4, 1)}

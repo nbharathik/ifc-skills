@@ -82,6 +82,7 @@ ifcopenshell.api.georeference.edit_georeferencing(
 ## Several models of one project
 
 They must share the same map conversion, or none. Compare them before any clash
-check: `scripts/compare.py` shows `map_origin` for both files. Models that are
-offset by a round number, or turned by the same angle, were exported from
-different base points. Fix that in the authoring tools rather than in the IFC.
+check: `scripts/compare.py` shows `map` and `true_north_degrees` for both files.
+Models that are offset by a round number, or turned by the same angle, were
+exported from different base points. Fix that in the authoring tools rather than in
+the IFC.

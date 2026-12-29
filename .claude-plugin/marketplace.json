@@ -1,7 +1,7 @@
 {
   "name": "ifc-skills",
   "description": "Skills for working with IFC building models and openBIM standards.",
-  "owner": { "name": "nbharathik" },
+  "owner": { "name": "Bharathi Kannan N" },
   "plugins": [
     {
       "name": "ifc-skills",

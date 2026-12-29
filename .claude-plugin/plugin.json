@@ -2,7 +2,7 @@
   "name": "ifc-skills",
   "version": "0.2.0",
   "description": "Work with IFC building models and openBIM standards: query, check, measure, compare, clean, build and safely edit .ifc files with IfcOpenShell, write IDS rules and BCF issues, and remove personal data.",
-  "author": { "name": "Bharathi K. Nithyanantham" },
+  "author": { "name": "Bharathi Kannan N" },
   "license": "MIT",
   "repository": "https://github.com/nbharathik/ifc-skills",
   "keywords": ["ifc", "bim", "openbim", "ifcopenshell", "buildingsmart", "bsdd", "ids", "bcf"]

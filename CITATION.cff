@@ -3,12 +3,12 @@ message: If you use IFC Skills in your work, please cite it as below.
 title: "IFC Skills: agent skills for working with IFC building models"
 type: software
 authors:
-  - family-names: Nithyanantham
-    given-names: Bharathi K.
+  - family-names: N
+    given-names: Bharathi Kannan
 repository-code: https://github.com/nbharathik/ifc-skills
 license: MIT
 version: 0.2.0
-date-released: 2026-12-24
+date-released: 2026-12-29
 keywords:
   - IFC
   - BIM

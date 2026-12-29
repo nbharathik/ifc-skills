@@ -3,62 +3,46 @@
 Part of the `ifc` skill. Read this before looking for collisions or measuring
 distances between elements.
 
-**Before anything else, check that the models share an origin.** Draw both with
-`scripts/snapshot.py`, or compare their extents in metres. Two models that do not
-overlap have no clashes, and that is not good news.
+Run `scripts/clash.py` from this skill's folder. It is read-only:
 
-Different length units do not matter: the geometry engine works in metres. Load
-both files into one tree:
-
-```python
-import multiprocessing
-import ifcopenshell.geom
-
-try:
-    tree = ifcopenshell.geom.tree(backend="opencascade.trianglebvh")  # needed from 0.9 on
-except TypeError:
-    tree = ifcopenshell.geom.tree()
-for file, wanted in ((model_a, group_a), (model_b, group_b)):
-    shapes = ifcopenshell.geom.iterator(
-        ifcopenshell.geom.settings(), file, multiprocessing.cpu_count(), include=wanted)
-    if shapes.initialize():
-        while True:
-            tree.add_element(shapes.get())
-            if not shapes.next():
-                break
-
-found = tree.clash_intersection_many(group_a, group_b, tolerance=0.01, check_all=True)
-pairs = {}
-for clash in found:
-    a, b = sorted((clash.a.get_argument(0), clash.b.get_argument(0)))  # GlobalIds
-    if a != b:
-        pairs[a, b] = max(clash.distance, pairs.get((a, b), 0))
+```text
+python <skill folder>/scripts/clash.py arc.ifc "IfcWall, IfcSlab" mep.ifc "IfcDuctSegment, IfcDuctFitting" --out .ifc-skills/clashes.csv
 ```
 
-Leave out `IfcFeatureElement`, spaces and annotations. Openings are cut before the
-check, so a duct through a proper opening is no clash.
+It takes two groups of elements, each as a file and a query in IfcOpenShell's
+selector syntax, and measures the space that two elements share.
 
-- `clash_intersection_many` is the one to use. `clash_collision_many` is quicker
-  but misses a pipe that lies completely inside a slab.
-- `clash_clearance_many(a, b, clearance=0.05, check_all=True)` finds pairs that are
-  closer than the clearance, with the distance.
-- `a` and `b` of a result may come from either group. Sort them, as above.
-- **Drop pairs that only touch.** A wall standing on a slab is sometimes reported
-  as a deep clash. If the bounding boxes of the two overlap by less than the
-  tolerance in any direction, it is contact.
-- IfcClash wraps the same functions. Its 0.9 version does not run with
-  IfcOpenShell 0.8.
+- **First check that both files share an origin.** The answer holds the extent of
+  each group in metres. Two models that do not meet have no clashes, and that is not
+  good news. Look at both with `scripts/snapshot.py`, and see `georeferencing.md`.
+- Different length units do not matter.
+- To check a model against itself, name the same file twice.
+- Openings are cut first, so a duct through a proper opening is no clash. What only
+  touches is no clash either: the shared space must be thicker than `--tolerance`,
+  1 cm unless you say otherwise. Thinner pipes and sheets are found when they go through.
+- `--clearance 0.05` also lists the pairs with less than 5 cm between them.
+- For the distance between two elements, use their GlobalIds as queries, in single
+  quotes because of the `$` in some of them, and a clearance that is surely larger.
+- `unclear` means that the surface of one of the two is not closed, so it has no
+  inside. Look at these pairs yourself.
+
+Do not use IfcOpenShell's own `clash_intersection_many` or `clash_collision_many`, nor
+IfcClash, which is built on them. The first missed 33 of 114 clashes between two public
+models, and it can miss most of them when a model lies a kilometre from its origin. The
+second does not see what lies completely inside something else.
 
 **From a list to a finding:**
 
-1. Remove what is meant to be: a door in its wall, parts of one assembly, a
-   hanger and its pipe, insulation around the same pipe.
-2. Group by the element that has to give way, usually the wall or the slab. In one
-   public building 82 pairs were 42 walls with 72 ducts and fittings.
-3. Give the tolerance, the classes checked and the number left out: "42 walls are
+1. Remove what is meant to be: parts of one assembly, an air outlet in its ceiling, a
+   hanger and its pipe, insulation around the same pipe, a planned opening that is
+   modelled as an element.
+2. Group by the element that has to give way, usually the wall or the slab. In those
+   two models 114 pairs were 44 walls with 104 ducts and fittings.
+3. Give the tolerance, the classes checked and the number left out: "44 walls are
    pierced by ducts without an opening, checked with 1 cm tolerance; 6 door
    contacts ignored."
-4. Offer the result as BCF (`issues.md`), one issue per wall or per area.
+4. Offer the result as BCF (`issues.md`), one issue per wall or per area. `x`, `y` and
+   `z` of a clash are a point for the camera.
 
 A clash is a question to the designers. The model does not know whether the
 opening is missing or the duct is wrong.

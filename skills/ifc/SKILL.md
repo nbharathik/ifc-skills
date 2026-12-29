@@ -92,7 +92,7 @@ it. In short:
 | Clean, split or merge models, change units or schema | `editing.md`, then `cleaning.md` |
 | Export a schedule to CSV or Excel, or read one back in | `exporting.md` |
 | Write or read issues (BCF) | `issues.md` |
-| Find clashes, check distances | `clashes.md` |
+| Find clashes, check distances | `clashes.md` and `scripts/clash.py` |
 | Location, map coordinates, north | `georeferencing.md` |
 | Ducts, pipes, cables: systems and connections | `systems.md` |
 | Schedules (4D) and costs (5D) | `time-and-cost.md` |
@@ -159,7 +159,7 @@ def emit(obj):
   save it, because fast mode reads the file again afterwards. If copying is blocked,
   run the program in place from the skill folder; if that is blocked too, stay in
   quick mode, which gives the same answers, only more slowly.
-- **The other programs in `scripts/`** (`compare.py`, `takeoff.py`,
+- **The other programs in `scripts/`** (`compare.py`, `takeoff.py`, `clash.py`,
   `snapshot.py`) open the files themselves. Run them where they are, with the
   model's path; if that is blocked, copy them to `.ifc-skills/` first.
 

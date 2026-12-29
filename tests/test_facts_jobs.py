@@ -1,5 +1,5 @@
 """What the guides for single jobs say about IfcOpenShell is true: spreadsheets, issues,
-georeferencing, systems, schedules, costs and clashes. See the note in test_facts_core.py.
+georeferencing, systems, schedules and costs. See the note in test_facts_core.py.
 """
 
 import csv
@@ -459,41 +459,3 @@ def test_cost_items_skip_elements_without_quantities():
         model, cost_item=item, products=model.by_type("IfcWall"), prop_name="NetSideArea"
     )
     assert len(item.CostQuantities) == facts["walls_with_quantities"] < facts["walls"]
-
-
-# ---- ifc/clashes.md ------------------------------------------------------------------------------
-
-
-def test_collision_misses_what_lies_completely_inside():
-    import models
-
-    b = quiet(models.Builder, "IFC4", "mm")
-    slab = b.box(b.make("IfcSlab", "Slab", at=models.matrix()), 4.0, 4.0, 0.4)
-    pipe = b.box(b.make("IfcPipeSegment", "Pipe", at=models.matrix(1, 1, 0.15)), 2.0, 0.1, 0.1)
-    b.done()
-    try:
-        tree = ifcopenshell.geom.tree(backend="opencascade.trianglebvh")
-        assert not OLD
-    except TypeError:
-        tree = ifcopenshell.geom.tree()
-        assert OLD
-    shapes = ifcopenshell.geom.iterator(ifcopenshell.geom.settings(), b.m, 1, include=[slab, pipe])
-    shapes.initialize()
-    while True:
-        tree.add_element(shapes.get())
-        if not shapes.next():
-            break
-    assert len(tree.clash_intersection_many([slab], [pipe], tolerance=0.002, check_all=True)) == 1
-    assert len(tree.clash_collision_many([slab], [pipe], allow_touching=False)) == 0
-
-
-def test_clearance():
-    from common import code_blocks
-
-    model = ifcopenshell.open(house_file()[0])
-    column, wall = named(model, "Column C1"), named(model, "Wall G Inner")  # 2.30 m apart
-    code = code_blocks(SKILLS / "ifc/clashes.md")[0].split("found = ")[0]
-    names = dict(model_a=model, model_b=model, group_a=[column], group_b=[wall])
-    exec(code, names)
-    near = lambda gap: names["tree"].clash_clearance_many([column], [wall], clearance=gap, check_all=True)
-    assert not near(2.2) and near(2.4)[0].distance == pytest.approx(2.3, abs=0.01)

@@ -189,23 +189,6 @@ def test_georeferencing_writes(schema, unit):
         assert {"ePSet_MapConversion", "ePSet_ProjectedCRS"} <= set(psets)
 
 
-def test_clashes():
-    first, facts = house_file("IFC4", "mm")
-    second, _ = house_file("IFC4", "m")  # different units do not matter
-    a, b = ifcopenshell.open(first), ifcopenshell.open(second)
-    pairs = run(
-        block("ifc/clashes.md", "clash_intersection_many"),
-        model_a=a,
-        model_b=b,
-        group_a=a.by_type("IfcWall"),
-        group_b=b.by_type("IfcDuctSegment"),
-    )["pairs"]
-    names = [
-        {(a if g in {w.GlobalId for w in a.by_type("IfcWall")} else b).by_guid(g).Name for g in pair} for pair in pairs
-    ]
-    assert names == [{"Wall G Inner", "Duct 2"}]
-
-
 def test_ids_template():
     names = run(block("ifc-ids/SKILL.md", "get_template"))["names"]
     assert names["FireRating"] == "IfcLabel" and names["ThermalTransmittance"] == "IfcThermalTransmittanceMeasure"

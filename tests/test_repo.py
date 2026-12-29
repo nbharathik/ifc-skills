@@ -130,16 +130,19 @@ def test_shape_helper_is_the_same_everywhere():
             assert source.count(engine) == parts["shapes"].count(engine), path.name
             for name in names:
                 copies[name].append(parts[name])
-    assert {name: (len(every), len(set(every))) for name, every in copies.items()} == dict.fromkeys(names, (4, 1))
+    assert {name: (len(every), len(set(every))) for name, every in copies.items()} == dict.fromkeys(names, (5, 1))
 
 
-def test_file_helpers_are_the_same_everywhere():
-    """load() refuses a model that was cut off, and results() never lets a program write over a model."""
-    copies = collections.defaultdict(list)
+def test_other_helpers_are_the_same_everywhere():
+    """load() refuses a model that was cut off, results() never lets a program write over a model, and shared()
+    measures what two shapes have in common, with the help of the others."""
+    copies = dict(load=7, results=5, storey_of=2, wholes=2)
+    copies |= dict.fromkeys(("LINES", "Mesh", "turn", "world_shapes", "boxes", "meetings", "crossings", "shared"), 2)
+    found = collections.defaultdict(list)
     for path in PROGRAMS:
         source = path.read_text(encoding="utf-8")
         for node in ast.parse(source).body:
-            if getattr(node, "name", None) in ("load", "results"):
-                copies[node.name].append(ast.get_source_segment(source, node))
-    counted = {name: (len(every), len(set(every))) for name, every in copies.items()}
-    assert counted == {"load": (6, 1), "results": (4, 1)}
+            name = getattr(node, "name", None) or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None)
+            if name in copies:
+                found[name].append(ast.get_source_segment(source, node))
+    assert {name: (len(every), len(set(every))) for name, every in found.items()} == {k: (n, 1) for k, n in copies.items()}

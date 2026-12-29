@@ -6,6 +6,8 @@ import importlib.util
 import io
 import pathlib
 import re
+import subprocess
+import sys
 import tempfile
 
 with contextlib.redirect_stdout(io.StringIO()):  # IfcOpenShell prints a note when networkx is missing
@@ -61,6 +63,15 @@ def program(skill, name):
     module = importlib.util.module_from_spec(spec)
     quiet(spec.loader.exec_module, module)
     return module
+
+
+def command(*arguments, folder=None):
+    """Run a program as a user does. It may refuse something, but not break."""
+    done = subprocess.run(
+        [sys.executable, *map(str, arguments)], capture_output=True, text=True, encoding="utf-8", cwd=folder
+    )
+    assert done.returncode in (0, 1) and "Traceback" not in done.stderr, done.stderr
+    return done
 
 
 def code_blocks(path, language="python"):

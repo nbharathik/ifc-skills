@@ -15,7 +15,7 @@ import zlib
 import models
 import numpy as np
 import pytest
-from common import SCHEMAS, SKILLS, TEMP, box, build, faces, house_file, named, prism, program, quiet, save
+from common import SCHEMAS, SKILLS, TEMP, box, build, command, faces, house_file, named, prism, program, quiet, save
 
 import ifcopenshell
 import ifcopenshell.api
@@ -32,18 +32,11 @@ from ifctester import ids
 api = ifcopenshell.api
 
 
-def command(*arguments, folder=None):
-    done = subprocess.run(
-        [sys.executable, *map(str, arguments)], capture_output=True, text=True, encoding="utf-8", cwd=folder
-    )
-    assert done.returncode in (0, 1) and "Traceback" not in done.stderr, done.stderr
-    return done
-
-
 @pytest.mark.parametrize("skill, name, arguments", [
     ("ifc", "takeoff", ["model.ifc", "IfcWall", "--out", "model.ifc"]),
     ("ifc", "compare", ["model.ifc", "model.ifc", "--out", "model.ifc"]),
     ("ifc", "snapshot", ["model.ifc", "model.ifc"]),
+    ("ifc", "clash", ["model.ifc", "IfcWall", "model.ifc", "IfcSlab", "--out", "model.ifc"]),
     ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out", "model.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "new.ifc", "--out", "model.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifc"]),
@@ -64,6 +57,7 @@ def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
 @pytest.mark.parametrize("skill, name, arguments", [
     ("ifc", "takeoff", ["cut.ifc", "IfcWall"]), ("ifc", "compare", ["model.ifc", "cut.ifc"]),
     ("ifc", "snapshot", ["cut.ifc", "new.png"]), ("ifc-create", "check_model", ["cut.ifc"]),
+    ("ifc", "clash", ["model.ifc", "IfcWall", "cut.ifc", "IfcSlab", "--out", "new.csv"]),
     ("ifc-ids", "prove_ids", ["rules.ids", "cut.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "cut.ifc"]),
     ("ifc-anonymise", "anonymise", ["clean", "cut.ifc", "new.ifc"]),
 ])
@@ -85,6 +79,7 @@ def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_pa
 @pytest.mark.parametrize("skill, name, arguments", [
     ("ifc", "takeoff", ["model.ifc", "IfcColumn", "--out"]), ("ifc", "compare", ["model.ifc", "model.ifc", "--out"]),
     ("ifc", "snapshot", ["model.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out"]),
+    ("ifc", "clash", ["model.ifc", "IfcWall", "model.ifc", "IfcDuctSegment", "--out"]),
 ])
 def test_programs_make_the_folder_for_their_results(skill, name, arguments, tmp_path):
     shutil.copy(house_file()[0], tmp_path / "model.ifc")

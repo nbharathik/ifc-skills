@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2F6BFF" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/IfcOpenShell-0.8%20%7C%200.9-2F6BFF" alt="IfcOpenShell 0.8 and 0.9">
-  <a href="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml"><img src="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml"><img src="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml/badge.svg?branch=dev" alt="Tests"></a>
 </p>
 
 Ask a coding agent about an `.ifc` file. The skills make it query the actual file
@@ -82,7 +82,7 @@ Open a project that contains an `.ifc` file and ask:
 To call one explicitly in Claude Code, use `/ifc-skills:ifc`,
 `/ifc-skills:ifc-create`, `/ifc-skills:ifc-ids` or `/ifc-skills:ifc-anonymise`.
 
-The agent stores temporary scripts in `.ifc-skills/`, which is ignored by git.
+The agent works in a `.ifc-skills/` folder in your project, which git ignores.
 For large models it uses a fast mode that reads the file once.
 
 ## What's inside
@@ -112,15 +112,14 @@ An agent reads a guide only when the job needs it. The programs print JSON, neve
 change the file you give them, and can be used without an agent, for example
 `python skills/ifc/scripts/compare.py old.ifc new.ifc`.
 
-The agent works in a `.ifc-skills/` folder in your project, which git ignores.
-
 ## How it is tested
 
 Every IFC class, property, function and argument that a guide names is checked
 against IfcOpenShell. The code in the guides is run as printed, the programs are
 run on models with known answers, and every trap a guide warns about has a test.
-This happens for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+This happens for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0. The tests are on the
+[`dev` branch](https://github.com/nbharathik/ifc-skills/tree/dev/tests), so that you
+install only the skills.
 
 ## IFC Viewer in your editor
 

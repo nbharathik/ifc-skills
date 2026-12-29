@@ -77,6 +77,14 @@ def test_readme_lists_every_skill():
     assert not [p.parent.name for p in SKILL_FILES if f"`{p.parent.name}`" not in text]
 
 
+@pytest.mark.parametrize("name", ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"])
+def test_links_work_on_main(name):
+    """tests/ and evals/ are only on the dev branch, so links to them need the full address."""
+    links = re.findall(r'(?:\]\(|src="|srcset="|href=")([^)"#]+)', (ROOT / name).read_text(encoding="utf-8"))
+    local = [link for link in links if "://" not in link]
+    assert not [link for link in local if link.startswith(("tests", "evals")) or not (ROOT / link).exists()]
+
+
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_punctuation(path):
     assert not re.search("[\u2014\u00b7]", path.read_text(encoding="utf-8")), "no em dashes or middle dots"

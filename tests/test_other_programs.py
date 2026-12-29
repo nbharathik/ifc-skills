@@ -400,7 +400,7 @@ def test_prove_ids_reports_a_broken_file():
 SECRETS = (
     "Mustermann",
     "Erika",
-    "erika@muster-architekten.de",
+    "erika@example.com",
     "Architekturbüro Muster GmbH",
     "Hafenstraße 12",
     "18055",
@@ -424,7 +424,7 @@ def secret_house(schema):
         pset=api.pset.add_pset(model, product=wall, name="Company_Info"),
         properties={
             "Bearbeiter": "E. Mustermann",
-            "Kontakt": "erika@muster-architekten.de",
+            "Kontakt": "erika@example.com",
             "Bauherr": "Familie Lindner",
             "Quelle": r"\\server01\projekte\2026\Haus.rvt",
             "Material": "Kalksandstein",
@@ -437,7 +437,7 @@ def secret_house(schema):
         "IfcPostalAddress", AddressLines=("Hafenstraße 12",), Town="Rostock", PostalCode="18055"
     )
     model.by_type("IfcPerson")[0].Addresses = (
-        model.create_entity("IfcTelecomAddress", ElectronicMailAddresses=("erika@muster-architekten.de",)),
+        model.create_entity("IfcTelecomAddress", ElectronicMailAddresses=("erika@example.com",)),
     )
     return save(model, f"secret-{schema}.ifc")
 

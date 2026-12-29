@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -32,6 +32,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+      - name: Get the tests from the dev branch, because main does not have them
+        run: test -d tests || { git fetch --depth 1 origin dev && git checkout FETCH_HEAD -- tests evals; }
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -58,6 +62,8 @@ jobs:
         ifcopenshell: ["0.8.5", "newest"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: dev
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

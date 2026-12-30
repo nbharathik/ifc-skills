@@ -172,8 +172,8 @@ text, and never answer from memory because the code failed.
 
 **Orient** before answering anything, in one script: whether the file is complete (if
 its last line is not `END-ISO-10303-21;`, it was cut off, and if `ifcopenshell.get_log()`
-says "not found", lines could not be read: say so and stop, because IfcOpenShell opens
-such files without a message and finds too little); the schema; project name;
+says "not found" or "Token", lines could not be read: say so and stop, because IfcOpenShell
+opens such files without a message and finds too little); the schema; project name;
 authoring tool and export date (`model.header.file_name`); the length, area and
 volume units with their SI scale (`unit_util.get_project_unit` and `si_factor`
 below); the storeys; and the number of physical elements, meaning `IfcElement`
@@ -292,6 +292,8 @@ number still comes from the file.
 | Units | a building 40,000 units long is in millimetres |
 | Proxies | `IfcBuildingElementProxy` means "unknown": per-class counts are lower bounds |
 | Vendor psets | `Pset_Revit*` and company sets are non-standard, not invalid |
+| Value that repeats the name (`FireRating` = "Fire Rating") | an empty field that the exporter filled in: count it as missing. Look at the different values, not only at their number |
+| `IsExternal` | some Revit exports set it for every wall that is not an interior one, also for foundations and the walls between two flats: list the type names of both groups first |
 | Model vs building | one export from one tool at one moment; where the model is silent, say so |
 | `by_type` | a list in 0.8 and a tuple in 0.9; join results with `[*a, *b]` |
 | Nested quantities | `get_psets(el, verbose=True)` stops with a `KeyError` on them; use the plain call |

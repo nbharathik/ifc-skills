@@ -5,6 +5,7 @@ the library has changed: correct the sentence in the guide named in the test, th
 """
 
 import collections
+import contextlib
 import logging
 import os
 import subprocess
@@ -797,9 +798,26 @@ def test_merge_projects(first, second):
 
 @pytest.mark.skipif(VERSION < (0, 8, 5), reason="can end Python on 0.8.4, as the guide says")
 def test_merge_projects_keeps_what_is_in_both_files_twice():
+    """Also the types, when one of each pair of elements is deleted. New ids for these do not touch the elements."""
     path, facts = house_file(bare=True)
     model = recipe(ifcopenshell.open(path), "MergeProjects", [path])
     assert [w.GlobalId for w in model.by_type("IfcWall")].count(facts["guids"]["south"]) == 2
+    openings = lambda: [len(w.HasOpenings) for w in model.by_type("IfcWall") if w.GlobalId == facts["guids"]["south"]]
+    assert sorted(openings()) == ([1, 2] if OLD else [1, 1])  # in memory, before 0.9
+    model = ifcopenshell.open(save(model, "merged with itself.ifc"))
+    assert openings() == [1, 1]
+
+    def second_ones(cls):
+        seen = set()
+        return [e.id() for e in model.by_type(cls) if e.GlobalId in seen or seen.add(e.GlobalId)]
+
+    for number in second_ones("IfcElement"):
+        with contextlib.suppress(RuntimeError):  # some openings go with their wall
+            api.root.remove_product(model, product=model.by_id(number))
+    assert not second_ones("IfcElement") and len(second_ones("IfcWallType")) == 2
+    elements = {e.GlobalId for e in model.by_type("IfcElement")}
+    model = recipe(model, "RegenerateGlobalIds", True)
+    assert not second_ones("IfcRoot") and elements == {e.GlobalId for e in model.by_type("IfcElement")}
 
 
 def test_merge_projects_refuses_another_schema():

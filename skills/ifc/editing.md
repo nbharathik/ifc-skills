@@ -23,8 +23,8 @@ a model*).
 5. **Verify** against the written file: run again with `APPLY = False`, which
    must report nothing to change, then run schema validation. Then run
    `scripts/compare.py original.ifc edited.ifc` from this skill's folder. It must
-   list the change the user asked for and nothing else (`comparing.md`). If shapes
-   were touched, look at them with `scripts/snapshot.py`.
+   list the change the user asked for and nothing else (`comparing.md`): if it lists more,
+   stop and find out why. If shapes were touched, look at them with `scripts/snapshot.py`.
 6. **Report a diff**, not "done": count, attributes, before and after for a
    sample, and confirmation that the original is untouched.
 
@@ -65,7 +65,9 @@ Check signatures before use; they change between releases.
   create, place, contain.
 - `geometry.edit_object_placement` moves a wall, but not its doors and windows, and often
   not even with `should_transform_children=True`. Move each of them, and each opening that
-  did not come along, by the same distance. `compare.py` warns if one was left behind.
+  did not come along, by the same distance. `compare.py` warns if one was left behind. It
+  does not warn about the walls joined to it (`ConnectedTo`, `ConnectedFrom`), the rooms
+  beside it and the roof, which do not follow either: look at a plan, list the gaps, ask.
 - One property set can serve many elements, in IFC2X3 and in IFC4 files alike, and
   editing it changes all of them. `pset.add_pset` does not help: it returns the
   shared set. If the set serves elements you do not want to change, call

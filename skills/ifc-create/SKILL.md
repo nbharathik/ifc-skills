@@ -137,16 +137,16 @@ else.
   finds the context for shapes. Older files may have only a plain `Model` context: use
   that one, and set `RepresentationIdentifier` to `Body` on every new shape.
 - Run `check_model.py --limit 1000` on the original as well, and act only on what is
-  new. Files from other programs often show `wrong opening`, `not in a wall` and
-  `wrong layers`.
+  new. Files from other programs often show dozens of problems, above all `overlap`,
+  `wrong opening` and `wrong layers`.
 
 **IFC2X3** needs more: a user and an application before anything can be created in
 an empty file (`owner.add_person_and_organisation`, `owner.add_application`, and the
 two functions in `owner.settings`), a `Position` on every profile,
 `InteriorOrExteriorSpace` on every room, and an `OwnerHistory` on the relationship
 that `feature.add_filling` returns. Door and window types are called `IfcDoorStyle` and
-`IfcWindowStyle`, a stair needs a `ShapeType` and its flight has `NumberOfRiser`, and a
-style has no `Transparency`.
+`IfcWindowStyle`, both with an `OperationType`, a stair needs a `ShapeType` and its flight
+has `NumberOfRiser`, and a style has no `Transparency`.
 
 ## Check and look
 

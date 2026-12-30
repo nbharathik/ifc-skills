@@ -189,6 +189,8 @@ def test_ifc2x3_has_other_names():
     classes = {e.name() for e in schema.entities()}
     assert {"IfcDoorStyle", "IfcWindowStyle"} <= classes and not {"IfcDoorType", "IfcWindowType"} & classes
     attributes = lambda name: {a.name() for a in schema.declaration_by_name(name).all_attributes()}
+    assert "OperationType" in attributes("IfcDoorStyle") & attributes("IfcWindowStyle")
+    assert "PartitioningType" not in attributes("IfcWindowStyle")
     assert "NumberOfRiser" in attributes("IfcStairFlight")
     assert "Transparency" not in attributes("IfcSurfaceStyleShading")
 

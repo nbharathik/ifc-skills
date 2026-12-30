@@ -14,7 +14,9 @@ ifcpatch.write(fixed, "model.edited.ifc")
 ```
 
 Some recipes change `model` itself and some return a new file. Always use what
-`execute` returns, and reopen the original from disk before comparing.
+`execute` returns, and reopen the original from disk before comparing. To change the
+result further, open the written file: on 0.8, a merged model in memory lists its
+relationships twice, and deleting an element ends Python without a message.
 
 **After every recipe, run `scripts/compare.py` on the original and the result.**
 Recipes with harmless names change shapes, types and coordinates.
@@ -25,14 +27,14 @@ Recipes with harmless names change shapes, types and coordinates.
 | Merge duplicate types | `MergeDuplicateTypes`, `["Name", False]` | never with its defaults: it merges all types that have no Tag into one, and a partition ends up as a fire-rated external wall. By name it also merges types that share nothing else, such as left and right doors in Revit files, or F30 and F90. Compare them first and rename those that differ |
 | Repair duplicate GlobalIds | `RegenerateGlobalIds`, `[True]` | `True` means duplicates only. Without it every id changes, and no comparison, issue or schedule fits the model any more |
 | Extract or split | delete the rest from a copy, see below | not `SplitByBuildingStorey` and not `ExtractElements` |
-| Combine models | `MergeProjects`, `[["other.ifc"]]` | same schema only; migrate first. Different units are converted, on 0.8 only if the second file has no currency (see *Units*). The result has two sites, two buildings and every storey twice. An element that is in both files, often a slab or a wall, is there twice with the same GlobalId and counts twice: delete one of each pair, do not give them new ids. On 0.8.4 it can crash Python; use 0.8.5 or later |
+| Combine models | `MergeProjects`, `[["other.ifc"]]` | same schema only; migrate first. Different units are converted, on 0.8 only if the second file has no currency (see *Units*). The result has two sites, two buildings and every storey twice. An element that is in both files, often a slab or a wall, is there twice with the same GlobalId and counts twice: delete one of each pair, do not give them new ids. Then run `RegenerateGlobalIds`, `[True]`, for the types that are left twice. On 0.8.4 it can crash Python; use 0.8.5 or later |
 | Move to a newer schema | `Migrate`, `["IFC4"]` | IFC2X3 to IFC4 kept elements, ids and shapes in tests, but space boundaries can become invalid and stairs lose their number of risers. IFC2X3 straight to IFC4X3, and any step down to IFC2X3, can fail |
 | Smaller file | zip it with Python's `zipfile`, see below | not `Optimise`: it turns valid files into invalid ones |
 | A model far from the origin | `OffsetObjectPlacements`, `[x, y, z]` in project units | in a georeferenced model the building moves on the map. Before the shift, `geolocation.auto_xyz2enh(model, -x, -y, -z)` gives the new `Eastings`, `Northings` and `OrthogonalHeight`. If the model stays far away, the coordinates are inside the shapes: `ResetAbsoluteCoordinates`, `["Geometry", False, limit, x, y, z]`, moves the points that are further out than `limit` |
 | Properties as a database | `ExtractPropertiesToSQLite`, `[]` | an export for queries, not a model |
 | Unused types | `root.remove_product` for types where `element_util.get_types(t)` is empty | they may be a library someone keeps on purpose; ask |
 | Proxies that are really something | `root.reassign_class(model, product=el, ifc_class="IfcFan")` | keeps the GlobalId, properties, shape and storey, but see *Changing a class* below |
-| Remove personal data | the `ifc-anonymise` skill | not `PurgeData`: it deletes every property, type and material, and still leaves the author and the map coordinates |
+| Remove personal data | the `ifc-anonymise` skill | not `PurgeData` |
 
 **Extract or split by deleting.** On a copy, keep the wanted elements together
 with their parts, their parents and the openings that cut them, and call

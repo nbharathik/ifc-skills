@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (2026-12-29)
+## 0.2.0 (2026-12-30)
 
 **New skills**
 
@@ -19,8 +19,8 @@
   measures lengths, areas and volumes from the shapes and flags stored numbers that
   disagree with them. `clash.py` finds what goes through what. `snapshot.py` draws a
   model without a viewer.
-- Every program refuses a model that was cut off or has lines that cannot be read, and
-  never writes over the model it reads.
+- Every program refuses a model that was cut off or in which IfcOpenShell reports lines
+  that it cannot read, and never writes over the model it reads.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 
 **Corrected**

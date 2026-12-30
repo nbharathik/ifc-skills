@@ -4,10 +4,9 @@ Part of the `ifc` skill. Read this when `.ifc-skills/viewer/` exists in the
 project, or when the user wants to see something in the viewer.
 
 The viewer is an extension for VS Code and editors built on it (Cursor, Windsurf,
-VSCodium and others). It is for the user's eyes: never read numbers off it, answer
-from the file. You and the viewer talk through files in `.ifc-skills/viewer/` at the
-root of the folder open in the editor (walk up from the current directory to find
-it). The viewer makes that folder when the user connects it. Never create it.
+VSCodium and others). You and the viewer talk through files in `.ifc-skills/viewer/`
+at the root of the folder open in the editor (walk up from the current directory to
+find it). The viewer makes that folder when the user connects it. Never create it.
 
 **The protocol:**
 

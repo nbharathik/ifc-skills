@@ -30,11 +30,12 @@ topic = issues.add_topic(
     description="2 of 9 walls have no Pset_WallCommon.FireRating on the wall or its type.",
     author="name@example.com", topic_type="Issue", topic_status="Open",
 )
+now = XmlDateTime.from_datetime(datetime.datetime.now(datetime.timezone.utc))
+topic.topic.creation_date = now  # the library writes local time and does not say so
 view = topic.add_viewpoint_from_point_and_guids(  # camera near the first, all selected
     np.array(centre), *[e.GlobalId for e in elements])
 topic.comments = [*topic.comments, bcf.v2.model.Comment(
-    guid=str(uuid.uuid4()), author="name@example.com",
-    date=XmlDateTime.from_datetime(datetime.datetime.now(datetime.timezone.utc)),
+    guid=str(uuid.uuid4()), author="name@example.com", date=now,
     comment="Both use types without a rating.",
 )]
 issues.save("issues.bcfzip")

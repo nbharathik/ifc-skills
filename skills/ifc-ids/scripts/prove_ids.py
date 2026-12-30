@@ -8,30 +8,34 @@ the data behind each requirement in memory (takes the property away, puts a wron
 in, removes the material) and looks whether the rule notices. Nothing is written.
 
 Verdict per specification:
-  proven      applies to elements, and every requirement was seen to pass and to fail
-  untested    applies to no element of this model, so its result says nothing
-  only fails  no element meets a requirement: a real gap in the model, or a wrong name, type or unit
-  toothless   a requirement still passes after its data was broken
-  partly      some requirement could not be broken automatically; see its note
+  proven        applies to elements, and every requirement was seen to pass and to fail
+  untested      applies to no element of this model, so its result says nothing
+  only fails    no element meets a requirement: a real gap in the model, or a wrong name, type or unit
+  toothless     nothing can fail, or a requirement still passes after its data was broken
+  partly        some requirement could not be broken automatically; see its note
+  not standard  IfcTester accepts what the standard forbids, and other checkers do not; see `notes`
+  stopped       IfcTester cannot read the rule; see `notes`
+
+Where a rule accepts any value, `values` shows what the model holds there. A note says when that is
+only the name of the property, which some programs write into fields that nobody filled in.
 """
 
 import argparse
+import collections
 import contextlib
 import json
+import os
+import re
 import sys
 
 import ifcopenshell
 import ifcopenshell.guid
 import ifcopenshell.util.element as element_util
+import ifcopenshell.util.unit as unit_util
 import ifctester.facet
 import ifctester.ids
 
-BROKEN = "__broken by prove_ids__"
-
-
-def text(value):
-    """A facet value in words: a plain value, or a restriction such as an enumeration."""
-    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+BROKEN = "__broken by prove_ids__ /\\|:;,*?<>#%" * 30  # a rule may only limit the length or forbid some characters
 
 
 def matches(value, wanted):
@@ -81,7 +85,7 @@ def relations(model, element, facet):
         wanted = {"IFCRELAGGREGATES": "IfcRelAggregates", "IFCRELASSIGNSTOGROUP": "IfcRelAssignsToGroup",
                   "IFCRELCONTAINEDINSPATIALSTRUCTURE": "IfcRelContainedInSpatialStructure",
                   "IFCRELNESTS": "IfcRelNests"}
-        classes = [wanted[facet.relation]] if facet.relation in wanted else list(wanted.values())
+        classes = [cls for name, cls in wanted.items() if facet.relation in (name, None)]
         candidates = [element]
         parent = element
         while (parent := element_util.get_aggregate(parent) or element_util.get_nest(parent)) is not None:
@@ -97,15 +101,54 @@ def relations(model, element, facet):
                 yield relation, field, ids
 
 
+def value(prop):
+    """What a property holds: None if it is empty, the property itself if that is not a single value or a quantity."""
+    if prop.is_a("IfcPropertySingleValue"):
+        return prop.NominalValue and prop.NominalValue.wrappedValue
+    return prop[3] if prop.is_a("IfcPhysicalSimpleQuantity") else prop
+
+
+def has_value(element, facet):
+    """Is there a value that can be replaced by a wrong one? An optional one may be missing."""
+    if isinstance(facet, ifctester.ids.Property):
+        return any(value(prop) is not None for prop in properties(element, facet))
+    if isinstance(facet, ifctester.ids.Attribute) and isinstance(facet.name, str):
+        return getattr(element, facet.name, None) is not None
+    return True
+
+
+def accepted(elements, facet):
+    """What the elements hold where a rule accepts any value of a property: (name, value) -> times."""
+    found = collections.Counter()
+    if isinstance(facet, ifctester.ids.Property) and facet.value is None and facet.cardinality != "prohibited":
+        for element in elements:
+            first = {}  # the element comes before its type
+            for prop in properties(element, facet):
+                if isinstance(held := value(prop), (str, int, float)):
+                    first.setdefault(prop.Name, held)
+            found.update(first.items())
+    return found
+
+
+def empty(name, held):
+    """`FireRating` = "Fire Rating": the program wrote the name of the property into a field that nobody filled in."""
+    plain = lambda words: re.sub(r"[\W_]+", "", str(words)).casefold()
+    return isinstance(held, str) and plain(held) == plain(name)
+
+
 def wrong_value(old, how):
     """Something of the same kind that a sensible rule rejects."""
-    if isinstance(old, (bool, str)):
-        return not old if isinstance(old, bool) else BROKEN
+    if isinstance(old, bool):
+        return not old
+    if isinstance(old, str):  # two, because a rule may allow all plain letters, or forbid only short texts
+        return "\u00e4" if how == "too low" else BROKEN
     return -987654321 if how == "too low" else 987654321
 
 
 def noticed(model, element, facet, stand_in, how):
     """Break the data in one way. True if the rule notices, or a note if it could not be broken."""
+    if how != "missing" and not has_value(element, facet):
+        return "no element has a value here, so a wrong one was not tried"
     with contextlib.ExitStack() as undo:
         if isinstance(facet, ifctester.ids.Property):
             found = list(properties(element, facet))
@@ -115,6 +158,8 @@ def noticed(model, element, facet, stand_in, how):
                 if how == "missing":
                     undo.enter_context(changed(prop, "Name", BROKEN))
                 elif prop.is_a("IfcPropertySingleValue"):
+                    if prop.NominalValue is None:
+                        continue  # the value that counts is elsewhere, such as at the element when the type has none
                     old = prop.NominalValue
                     new = model.create_entity(old.is_a(), wrong_value(old.wrappedValue, how))
                     undo.enter_context(changed(prop, "NominalValue", new))
@@ -127,6 +172,9 @@ def noticed(model, element, facet, stand_in, how):
                 return "the attribute name is a pattern"
             if facet.name == "GlobalId":
                 return "a GlobalId cannot be changed safely"
+            if how != "missing" and isinstance(getattr(element, facet.name), float):
+                if unit_util.calculate_unit_scale(model) != 1:
+                    return "the standard wants metres here, but IfcTester compares in the units of the file"
             try:
                 new = None if how == "missing" else wrong_value(getattr(element, facet.name), how)
                 undo.enter_context(changed(element, facet.name, new))
@@ -165,19 +213,68 @@ def fails_when_broken(model, element, facet, stand_in):
     return (True, None) if not notes else (None, notes[0])
 
 
+def slips(spec):
+    """What IfcTester accepts although the standard forbids it, so that the rule means something else there."""
+    def texts(value, kind="enumeration"):
+        if isinstance(value, ifctester.ids.Restriction):
+            value = value.options.get(kind, [])
+        elif kind != "enumeration":
+            return []
+        return [str(v) for v in (value if isinstance(value, list) else [value]) if v is not None]
+
+    found = set()
+    if spec.maxOccurs == 0 and spec.requirements:
+        found.add("a prohibited rule must have no requirements: IfcTester ignores them")
+    for facet in spec.applicability + spec.requirements:
+        if isinstance(facet, (ifctester.ids.Entity, ifctester.ids.PartOf)):
+            if any(name != name.upper() for name in texts(facet.name)):
+                found.add("class names must be in upper case")
+        boolean = "BOOL" in str(getattr(facet, "dataType", None)).upper()
+        if boolean and set(texts(facet.value)) - {"true", "false", "1", "0"}:
+            found.add('a boolean must be "true" or "false" in lower case: IfcTester takes "FALSE" for true')
+        patterns = [t for value in vars(facet).values() for t in texts(value, "pattern")]
+        if any(p.startswith("^") or p.endswith("$") and not p.endswith("\\$") for p in patterns):
+            found.add("^ and $ are ordinary characters in a pattern, which always has to match the whole value")
+    return sorted(found)
+
+
+def load(path):
+    """The model. IfcOpenShell also opens a file that was cut off or damaged, and leaves out what it cannot read."""
+    if path.lower().endswith(".ifc"):
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 100_000))
+            if b"END-ISO-10303-21" not in f.read():
+                raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
+    ifcopenshell.get_log()  # reading the log empties it
+    model = ifcopenshell.open(path)
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
+    if lost:
+        raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
+    return model
+
+
 def prove(ids_path, model_path, limit=5):
     try:
         rules = ifctester.ids.open(ids_path, validate=True)
     except Exception as error:
         return {"ids": ids_path, "valid_file": False, "error": str(error)[:1500]}
-    model = ifcopenshell.open(model_path)
-    with contextlib.redirect_stdout(None):
-        rules.validate(model)
+    model = load(model_path)
+    every, results, stopped = rules.specifications, [], {}
+    for spec in every:  # one by one, so that a rule that IfcTester cannot read does not hide the others
+        rules.specifications = [spec]
+        try:
+            with contextlib.redirect_stdout(None):
+                rules.validate(model)
+        except Exception as error:
+            stopped[id(spec)] = f"{type(error).__name__}: {error}"[:500]
     stand_in = model.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new())
-    results = []
-    for spec in rules.specifications:
+    for spec in every:
+        if id(spec) in stopped:
+            results.append({"specification": spec.name, "verdict": "stopped", "notes": [stopped[id(spec)]]})
+            continue
         applicable = [e for e in spec.applicable_entities if e != stand_in]
-        requirements = []
+        requirements, doubts = [], []
         for facet in spec.requirements:
             failures = [f for f in facet.failures]
             passed = [e for e in applicable if e in facet.passed_entities]
@@ -188,9 +285,23 @@ def prove(ids_path, model_path, limit=5):
                 "failing_sample": [getattr(f["element"], "GlobalId", None) for f in failures[:limit]],
             }
             if passed:
-                entry["fails_when_broken"], entry["note"] = fails_when_broken(model, passed[0], facet, stand_in)
+                first = next((e for e in passed if has_value(e, facet)), passed[0])
+                entry["fails_when_broken"], entry["note"] = fails_when_broken(model, first, facet, stand_in)
+            any_value = accepted(passed, facet)
+            if any_value:
+                entry["values"] = {str(held)[:80]: n for (_, held), n in any_value.most_common(limit)}
+                blank = sum(n for each, n in any_value.items() if empty(*each))
+                if blank:
+                    doubts.append(f"{blank} of {any_value.total()} values are only the name of the property, so nobody "
+                                  "filled them in: demand a list or a pattern")
             requirements.append(entry)
-        if spec.maxOccurs == 0:
+        notes = slips(spec)
+        if notes:
+            verdict = "not standard"
+        elif not requirements and spec.get_usage() == "optional":
+            verdict = "toothless"
+            notes = ['optional and without requirements, so nothing can fail. Is "prohibited" meant?']
+        elif spec.maxOccurs == 0:
             verdict = "proven" if applicable else "untested"
         elif not applicable:
             verdict = "untested"
@@ -204,7 +315,7 @@ def prove(ids_path, model_path, limit=5):
             verdict = "proven"
         results.append({
             "specification": spec.name, "usage": spec.get_usage(), "result": "pass" if spec.status else "fail",
-            "applies_to": len(applicable), "verdict": verdict,
+            "applies_to": len(applicable), "verdict": verdict, "notes": notes + doubts,
             "schema_matches": spec.is_ifc_version, "requirements": requirements,
         })
     counts = {}

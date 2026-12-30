@@ -21,11 +21,12 @@ Functions in `ifcopenshell.util.system`: `get_system_elements(system)`,
 | What is connected to this? | for each of `get_ports(el)`, `get_connected_port`, then `get_port_element` |
 | Is everything connected? | walk from element to element over connected ports in both directions and count the separate networks |
 | Open ends | ports without a connected port, grouped by element class. Some are right: the outside of a unit, a terminal's room side |
-| Elements in no system | loop over `IfcDistributionElement` with `get_element_systems` |
+| Elements in no system | loop over `IfcDistributionElement`, and over proxies that have ports, with `get_element_systems` |
 | What does a valve shut off? | take it out and walk again. Only valid when nearly all ports are connected |
 
 **Traps:**
 
+- From IFC4 on, `by_type("IfcSystem")` also returns every `IfcZone`, a group of rooms.
 - `get_connected_to` and `get_connected_from` follow the flow direction. Real files
   mix `SOURCE`, `SINK` and `SOURCEANDSINK`, so use `get_connected_port` when you
   want to know what is joined.
@@ -42,7 +43,9 @@ Functions in `ifcopenshell.util.system`: `get_system_elements(system)`,
 - System names carry project conventions ("ZUL", "AHU-2"). Ask what they mean
   instead of translating them.
 - Sizes are often in vendor property sets, as text such as "200x100". Say which
-  property you read.
+  property you read. A plain number can be in another unit than the file: a Revit file in
+  metres gives a 25 mm pipe the `Diameter` 0.082, in feet. Compare it with `Size` or the
+  shape.
 
 **Changing systems** is an edit (`editing.md`). `ifcopenshell.api.system` has
 `add_system` (use `ifc_class="IfcDistributionSystem"`, or `IfcSystem` in IFC2X3),

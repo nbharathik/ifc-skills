@@ -3,12 +3,10 @@
 Part of the `ifc` skill. Read this when `.ifc-skills/viewer/` exists in the
 project, or when the user wants to see something in the viewer.
 
-The user may be working in VS Code or an editor built on it (Cursor, Windsurf,
-VSCodium and others) with the model open in the IFC Viewer extension. The viewer
-is for their eyes; you still answer from the file. The two talk through files in
-`.ifc-skills/viewer/` at the root of the folder open in the editor (walk up from
-the current directory to find it). The folder exists only while the user has
-clicked the plug icon (Connect to agent) in the viewer toolbar. Never create it.
+The viewer is an extension for VS Code and editors built on it (Cursor, Windsurf,
+VSCodium and others). You and the viewer talk through files in `.ifc-skills/viewer/`
+at the root of the folder open in the editor (walk up from the current directory to
+find it). The viewer makes that folder when the user connects it. Never create it.
 
 **The protocol:**
 
@@ -16,8 +14,10 @@ clicked the plug icon (Connect to agent) in the viewer toolbar. Never create it.
   8601, UTC) no older than 3 times `heartbeatSeconds` (default 10). The viewer
   swaps the file atomically, so retry a failed read after about 50 ms.
 - **`state.json`** holds `models` (each with a `path` relative to that folder,
-  and `active`), `selection` (0 or 1 entries with `model`, `globalId`,
-  `ifcClass`, `name`) and `highlights`.
+  and `active`), `selection` (at most one entry per open model, with `model`,
+  `globalId`, `ifcClass`, `name`) and `highlights`. If a model has `"dirty": true`, the user
+  changed it in the viewer and has not saved: ask them to save, or say that your
+  answer comes from the saved file.
 - **Send a command** by writing JSON to `inbox/<id>.json.tmp` and then
   `os.replace` it to `inbox/<id>.json`; the viewer reads only complete `.json`
   files. Fields: `protocol: 1`; `id` (letters, digits, `.`, `_`, `-`, unique,
@@ -46,6 +46,5 @@ clicked the plug icon (Connect to agent) in the viewer toolbar. Never create it.
   label "changed by agent"; the viewer opens it by itself. It reloads open
   models when their file changes and re-applies highlights by GlobalId.
 - If the viewer is not connected, do not mention it unless the user wants to
-  see something. Then say: "Open the model in the IFC Viewer in your editor and
-  click the plug icon (Connect to agent) in the viewer toolbar." Never read
-  numbers off the viewer.
+  see something. Then say: "Open the model in the IFC Viewer in your editor, click
+  Agent in the status bar, then Connect to agent."

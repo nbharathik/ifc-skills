@@ -15,7 +15,7 @@ jobs:
   test:
     name: IfcOpenShell ${{ matrix.ifcopenshell }}, Python ${{ matrix.python }}, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.ifcopenshell == 'newest' }}
+    continue-on-error: ${{ matrix.ifcopenshell == 'newest' && github.event_name != 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +55,7 @@ jobs:
     name: Files from real software, IfcOpenShell ${{ matrix.ifcopenshell }}
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.ifcopenshell == 'newest' }}
+    continue-on-error: ${{ matrix.ifcopenshell == 'newest' && github.event_name != 'schedule' }}
     strategy:
       fail-fast: false
       matrix:

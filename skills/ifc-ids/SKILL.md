@@ -116,7 +116,8 @@ It validates the XML, runs the rules, and then breaks the data behind each
 requirement in memory to see whether the rule notices. Verdicts:
 
 - **proven**: the rule applies, and was seen to pass and to fail. It can still be too
-  weak: an upper limit of `500` instead of `0.5` is proven too.
+  weak: an upper limit of `500` instead of `0.5` is proven too. If any value will do,
+  read `values`: some exporters write "Fire Rating" into an empty `FireRating`.
 - **untested**: it applied to nothing. Fix the filter or find a better model.
   Never report this as a pass.
 - **only fails**: no element meets it. Either the model really lacks the data or a

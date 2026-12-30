@@ -3,10 +3,13 @@
 import csv
 import json
 import math
+import re
 
 import numpy as np
 import pytest
-from common import SKILLS, bench, box, command, drawn, faces, house_file, named, program, quiet, rectangle, save
+from common import (
+    SKILLS, bench, box, command, drawn, faces, house_file, named, old_services, program, quiet, rectangle, save,
+)
 from models import matrix
 
 import ifcopenshell
@@ -98,11 +101,43 @@ def test_clash_and_thin_things():
     path = save(b.m, "thin.ifc")
     found, _ = clash(path, "IfcWall", path, "IfcPipeSegment, IfcPlate, IfcSlab")
     assert {b: (row["result"], row["depth_m"]) for (_, b), row in found.items()} == {
-        "Pipe of 6 mm": ("clash", 0.006), "Sheet of 5 mm": ("clash", pytest.approx(0.115, abs=0.006))}
+        "Pipe of 6 mm": ("clash", 0.006), "Sheet of 5 mm": ("clash", pytest.approx(0.005, abs=0.0005))}
     assert found["Wall", "Sheet of 5 mm"]["shared_m3"] == 0.0011, "0.005 m by 0.2 m / cos(0.5)"
     assert ("Wall", "Slab around the end") in clash(path, "IfcWall", path, "IfcSlab", tolerance=0.004)[0]
     (duct,) = clash(path, "IfcCovering", path, "IfcDuctSegment")[0].values()
     assert duct["shared_m3"] == pytest.approx(3.2 * 0.0008 * 0.2, rel=0.1), "few of the lines hit so thin a duct"
+
+
+@pytest.mark.parametrize("apart", [3, 10, 30])
+def test_clash_finds_thin_legs_that_stand_far_apart(apart):
+    """A railing or a frame is one element, and only a few square centimetres of it go through the slab."""
+    b, leg = bench(), lambda x, y, side: rectangle(x, y, x + side, y + side)
+    b.box(b.make("IfcSlab", "Slab", b.storey, matrix(-0.5, -0.5)), apart + 1, apart + 1, 0.2)
+    posts = [(x, 0) for x in range(apart + 1)] + [(apart, y) for y in range(1, apart + 1)]
+    drawn(b, "IfcMember", "Frame", leg(0, 0, 0.1), leg(apart, apart, 0.1), height=1.2, at=matrix(0, 0, -0.5))
+    drawn(b, "IfcMember", "Railing", *(leg(*at, 0.05) for at in posts), height=1.2, at=matrix(0, 0, -0.5))
+    b.done()
+    path = save(b.m, "legs.ifc")
+    found, _ = clash(path, "IfcSlab", path, "IfcMember")
+    assert {name: (row["result"], row["shared_m3"]) for (_, name), row in found.items()} == {
+        "Frame": ("clash", pytest.approx(2 * 0.1**2 * 0.2, rel=0.1)),
+        "Railing": ("clash", pytest.approx(len(posts) * 0.05**2 * 0.2, rel=0.1))}
+
+
+@pytest.mark.parametrize("pitch", [0, 2, 10, 35])
+def test_clash_depth_in_a_pitched_roof(pitch):
+    """The rafter and the duct lie 2 cm deep in the roof, along its slope."""
+    b, slope = bench(), matrix(5, 5, 6)
+    c, s = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+    slope[1:3, 1:3] = [[c, -s], [s, c]]
+    b.box(b.make("IfcRoof", "Roof", b.storey, slope), 10, 8, 0.2)
+    b.box(b.make("IfcMember", "Rafter", b.storey, slope @ matrix(3, 0, -0.18)), 0.1, 8, 0.2)
+    b.box(b.make("IfcDuctSegment", "Duct", b.storey, slope @ matrix(5, 1, 0.18)), 0.6, 4, 0.3)
+    b.done()
+    path = save(b.m, "pitched.ifc")
+    found, _ = clash(path, "IfcRoof", path, "IfcMember, IfcDuctSegment")
+    assert {name: (row["shared_m3"], row["depth_m"]) for (_, name), row in found.items()} == {
+        "Rafter": (0.016, pytest.approx(0.02, rel=0.03)), "Duct": (0.048, pytest.approx(0.02, rel=0.03))}
 
 
 def test_clash_and_openings():
@@ -120,20 +155,34 @@ def test_clash_and_openings():
     assert len(clash(path, "IfcOpeningElement", path, "IfcDuctSegment")[0]) == 3, "unless you ask for them"
 
 
-def test_clash_says_when_it_cannot_tell():
-    """A box without a lid is no solid, so nobody can say how much of the duct is in it."""
-    b = bench()
-    lidless = b.make("IfcBuildingElementProxy", "Tank", b.storey, matrix())
-    bottom, _, *around = box(1, 1, 1)
-    shell = b.m.create_entity("IfcOpenShell", faces(b, [bottom, *around]))
-    surface = b.m.create_entity("IfcShellBasedSurfaceModel", [shell])
-    b.shape(lidless, b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [surface]))
-    for name, x in (("In it", 0.5), ("Beside it", 2)):
-        b.box(b.make("IfcDuctSegment", name, b.storey, matrix(x, -1, 0.5)), 0.2, 3, 0.2)
+def surface(b, ifc_class, name, at, sides):
+    """An element that is drawn as some faces with nothing between them."""
+    shell = b.m.create_entity("IfcOpenShell", faces(b, sides))
+    model = b.m.create_entity("IfcShellBasedSurfaceModel", [shell])
+    shape = b.m.create_entity("IfcShapeRepresentation", b.body, "Body", "SurfaceModel", [model])
+    return b.shape(b.make(ifc_class, name, b.storey, at), shape)
+
+
+def test_clash_and_open_surfaces():
+    """Ducts are often drawn without ends. The same wall as a single face, or as two at a corner, has no inside."""
+    b, lying = bench(), np.eye(4)
+    lying[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+    b.box(b.make("IfcSlab", "Slab", b.storey, matrix(-2, -2)), 6, 6, 0.2)
+    b.box(b.make("IfcWall", "Wall", b.storey, matrix(-2, 3)), 6, 0.2, 3)
+    bottom, _, front, right, *_ = box(6, 0.2, 3)
+    surface(b, "IfcWall", "Face", matrix(-2, 6), [front])
+    surface(b, "IfcWall", "Corner", matrix(-2, 9), [front, right])
+    without_ends = box(0.3, 0.2, 3)[2:]
+    surface(b, "IfcDuctSegment", "Riser", matrix(0, 0, -1), without_ends)
+    surface(b, "IfcDuctSegment", "Lying", matrix(0, 4, 1) @ lying, without_ends)
+    for name, x, y in (("In both", 1, 5), ("Beside them", 4.5, 5)):
+        b.box(b.make("IfcDuctFitting", name, b.storey, matrix(x, y, 1)), 0.2, 5, 0.2)
     b.done()
-    path = save(b.m, "tank.ifc")
-    found, _ = clash(path, "IfcBuildingElementProxy", path, "IfcDuctSegment")
-    assert {pair: row["result"] for pair, row in found.items()} == {("Tank", "In it"): "unclear"}
+    path = save(b.m, "surfaces.ifc")
+    found, _ = clash(path, "IfcWall, IfcSlab", path, "IfcDuctSegment, IfcDuctFitting")
+    assert {pair: (row["result"], row["shared_m3"]) for pair, row in found.items()} == {
+        ("Slab", "Riser"): ("clash", 0.012), ("Wall", "Lying"): ("clash", 0.012),
+        ("Face", "In both"): ("unclear", None), ("Corner", "In both"): ("unclear", None)}
 
 
 def test_clash_checks_a_model_against_itself():
@@ -213,4 +262,16 @@ def test_clash_program(tmp_path):
     report = json.loads(command(tool, first, "IfcWall", save(b.m, "elsewhere.ifc"), "IfcDuctSegment").stdout)
     assert report["results"] == {} and "490.0 m apart: do both files use the same origin?" in report["notes"][0]
     done = command(tool, first, "IfcWal", second, "IfcDuctSegment")
-    assert done.returncode == 1 and "has no element with a shape that fits 'IfcWal'" in done.stderr
+    assert done.returncode == 1
+    assert "has no element with a shape that fits 'IfcWal'; IFC4 has no class IfcWal" in done.stderr
+
+
+def test_clash_finds_the_ducts_of_an_ifc2x3_file():
+    """With the query from the guide. The class that the query names does not exist in this schema."""
+    path = old_services()
+    (query,) = re.findall(r"`'(.*query:.*)'`", (SKILLS / "ifc/clashes.md").read_text(encoding="utf-8"))
+    found, report = clash(path, "IfcWall", path, query)
+    assert sorted(b for _, b in found) == ["duct fitting", "duct segment"] and report["notes"] == []
+    found, report = clash(path, "IfcWall", path, f'{query} + IfcDuctSilencer, !IfcValve, Name="a, IfcWal"')
+    assert len(found) == 2
+    assert report["notes"] == [f"IFC2X3 has no class {name}" for name in ("IfcDuctSilencer", "IfcValve")]

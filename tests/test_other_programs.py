@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 import zlib
 
@@ -22,12 +23,14 @@ from common import (
 
 import ifcopenshell
 import ifcopenshell.api
+import ifcopenshell.api.aggregate
 import ifcopenshell.api.classification
 import ifcopenshell.api.feature
 import ifcopenshell.api.geometry
 import ifcopenshell.api.material
 import ifcopenshell.api.owner
 import ifcopenshell.api.pset
+import ifcopenshell.api.root
 import ifcopenshell.api.spatial
 import ifcopenshell.guid
 import ifcopenshell.util.element as element_util
@@ -107,6 +110,15 @@ def test_programs_refuse_a_model_with_lines_that_cannot_be_read(damage, tmp_path
         ifcopenshell.open(str(path))
         with pytest.raises(SystemExit, match=message):
             load(str(path))
+
+
+def test_programs_refuse_a_model_with_a_damaged_relationship(tmp_path):
+    """No line refers to it, so nothing is "not found", but its walls have lost their storey. 0.9 does not open it."""
+    path, text = tmp_path / "damaged.ifc", pathlib.Path(house_file()[0]).read_text(encoding="utf-8")
+    line = next(line for line in text.splitlines() if "=IFCRELCONTAINEDINSPATIALSTRUCTURE(" in line)
+    path.write_text(text.replace(line, line.replace("=", "5", 1)), encoding="utf-8")
+    with pytest.raises((SystemExit, ifcopenshell.Error), match="cannot read|yntax|arse"):
+        program("ifc", "takeoff").load(str(path))
 
 
 @pytest.mark.parametrize("skill, name, arguments", [
@@ -372,10 +384,40 @@ if __name__ == "__main__":
     assert done.returncode == 1 and done.stdout == "looking\n" and "there is no such wall" in done.stderr
 
 
+def test_fast_mode_finishes_what_a_script_leaves_open(fast_mode):
+    """Python closes files when it ends. Here it goes on, and the table would be empty or end too early."""
+    run, folder = fast_mode
+    (folder / ".ifc-skills/helper.py").write_text("notes = open('notes.txt', 'w')\ndef same(x): return x")
+    code = """
+import csv, logging, helper
+logging.basicConfig(level=logging.INFO)
+def emit(text):
+    logging.info(helper.same(text))
+table = csv.writer(open("table.csv", "w", newline=""))
+for wall in model.by_type("IfcWall"):
+    table.writerow([wall.GlobalId, wall.Name])
+print("a note", file=helper.notes)
+emit("done")"""
+    for _ in range(2):
+        done = run(code=code)
+        assert (done.returncode, done.stdout) == (0, "INFO:root:done\n"), done.stderr
+        assert len((folder / "table.csv").read_text().splitlines()) == 9
+        assert (folder / "notes.txt").read_text() == "a note\n"
+        for name in ("table.csv", "notes.txt"):
+            (folder / name).unlink()
+
+
 def test_fast_mode_shows_what_other_programs_print(fast_mode):
-    run, _ = fast_mode
+    run, folder = fast_mode
     code = "import subprocess, sys; print('mine'); subprocess.run([sys.executable, '-c', 'print(\\'theirs\\')'])"
     assert [run(code=code).stdout.split() for _ in range(2)] == [["mine", "theirs"]] * 2
+    if os.name == "nt":
+        return  # there, what follows works only once the program in the background has ended
+    (folder / "busy.py").write_text("import time\nfor _ in range(150): print('.' * 99, flush=True); time.sleep(0.05)")
+    run(code="import subprocess, sys; subprocess.Popen([sys.executable, 'busy.py'])")
+    time.sleep(1)
+    run(code="model.by_type('IfcWall')[0].Name = 'edited'")  # so that the next script gets a new server and a new log
+    assert "theirs" in run(code=code).stdout
 
 
 def test_fast_mode_does_not_go_on_with_the_server_of_an_older_version(fast_mode):
@@ -435,6 +477,25 @@ def test_fast_mode_lets_a_second_script_wait(fast_mode):
     assert slow.communicate(timeout=30)[0].split() == [b"slow"]
 
 
+def test_fast_mode_lets_a_waiting_script_see_the_new_file(fast_mode):
+    """The file is replaced after the second script has begun to wait and before it runs."""
+    run, folder = fast_mode
+    (folder / ".ifc-skills/slow.py").write_text("import time; open('started', 'w').close(); time.sleep(4)")
+    (folder / ".ifc-skills/count.py").write_text("print(len(model.by_type('IfcWall')))")
+    start = lambda name: subprocess.Popen([sys.executable, ".ifc-skills/ifcs.py", "exec", f".ifc-skills/{name}.py"],
+                                          cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    slow = start("slow")
+    while not (folder / "started").exists():
+        time.sleep(0.05)
+    waiting = start("count")
+    time.sleep(1.5)
+    text = (folder / "model.ifc").read_bytes()
+    (folder / "model.ifc").write_bytes(text.replace(b"=IFCWALL(", b"=IFCCOLUMN(", 3))
+    answer, note = waiting.communicate(timeout=60)
+    assert answer.split() == [b"6"] and b'"reloaded": true' in note
+    slow.communicate(timeout=60)
+
+
 def test_fast_mode_ends_a_script_whose_command_was_stopped(fast_mode):
     run, folder = fast_mode
     beat = folder / "beat.txt"
@@ -488,12 +549,42 @@ def filling(b, cls, name, storey, at, width, height=2.1):
     return element
 
 
-def terrace_wall(b, storey, along=0.0, across=0.0, width=1.0, hole=23, deep=0.4):
+def terrace_wall(b, storey, along=0.0, across=0.0, width=1.0, hole=23, deep=0.4, up=0.0):
     """A wall on the terrace, 20 cm thick, and a door in it that may be in the wrong place or too wide."""
-    wall = b.wall("Wall", storey, M(22, 5, 0), 6, 0.2)
-    door = filling(b, "IfcDoor", "Door", storey, M(hole + along, 5.075 + across, 0), width)
-    b.opening(wall, M(hole, 4.9, 0), 1.0, deep, 2.1, door)
+    wall = b.wall("Wall", storey, M(22, 5, up), 6, 0.2)
+    door = filling(b, "IfcDoor", "Door", storey, M(hole + along, 5.075 + across, up), width)
+    b.opening(wall, M(hole, 4.9, up), 1.0, deep, 2.1, door)
     return wall, door
+
+
+def hatch(b, storey):
+    """A door that lies flat in a slab."""
+    slab = b.box(b.make("IfcSlab", "Slab", storey, M(22, 5, 2)), 4, 4, 0.2)
+    door = b.box(b.make("IfcDoor", "Hatch", storey, M(23, 6, 2)), 0.7, 1.2, 0.06)
+    door.OverallWidth, door.OverallHeight = 700.0, 1200.0
+    b.opening(slab, M(23, 6, 1.9), 0.7, 1.2, 0.4, door)
+
+
+def stair(b, storey, landing):
+    """Two flights that go up in opposite directions, and between them a landing that is as thick as it says."""
+    steps, upright = [(0, 0)], np.eye(4)
+    for i in range(7):
+        steps += [(i * 0.25, (i + 1) * 0.15), ((i + 1) * 0.25, (i + 1) * 0.15)]
+    upright[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+    b.storey = storey
+    for name, at, foot in (("Lower", M(22, 4, 0), 0), ("Upper", M(23.75, 5, 1.05, 180), landing)):
+        drawn(b, "IfcStairFlight", name, [(0, -foot), *steps[1:], (1.75, 0.8 - foot), (0.25, -foot)],
+              height=1.0, at=at @ M(0, 1 if foot == 0 else 0, 0) @ upright)
+    b.box(b.make("IfcSlab", "Landing", storey, M(23.75, 3, 1.05 - landing)), 1, 3, landing)
+
+
+def split_level(b, storey):
+    """Half a storey higher beside the ground floor, where a cupboard hangs at the usual height."""
+    higher = b.make("IfcBuildingStorey", "Half", at=M(0, 0, 0.9))
+    higher.Elevation = 900.0
+    api.aggregate.assign_object(b.m, products=[higher], relating_object=b.m.by_type("IfcBuilding")[0])
+    b.wall("Wall", storey, M(22, 5, 0), 4, 0.2)
+    thing(b, "IfcFurniture", storey, M(23, 5.2, 1.5), 1, 0.35, 0.7)
 
 
 def side_window(b, storey, x):
@@ -530,17 +621,26 @@ def layered_slab(b, storey, offset):
     element_util.get_material(slab).OffsetFromReferenceLine = offset * 1000
 
 
-def layered_wall(b, storey, thickness, offset=0.0):
+def layered_wall(b, storey, thickness, offset=0.0, length=4.0):
     """A wall whose type has layers of 30 cm, from the origin of the wall along local y."""
     wall = b.make("IfcWall", "Wall", storey, M(22, 5, 0))
-    size = dict(length=4.0, height=2.7, thickness=thickness, offset=offset)
+    size = dict(length=length, height=2.7, thickness=thickness, offset=offset)
     b.shape(wall, api.geometry.add_wall_representation(b.m, context=b.body, **size))
+    api.type.assign_type(b.m, related_objects=[wall], relating_type=named(b.m, "EXT-300", "IfcWallType"))
+
+
+def round_wall(b, storey, degrees):
+    """The same layers in a wall that is a part of a ring, from its first end on."""
+    b.storey, turns = storey, np.radians(np.linspace(0, degrees, 13))
+    ring = [(r * np.sin(a), 5 - r * np.cos(a)) for r, way in ((5.0, 1), (4.7, -1)) for a in turns[::way]]
+    wall = drawn(b, "IfcWall", "Wall", ring, at=M(22, 2, 0))
     api.type.assign_type(b.m, related_objects=[wall], relating_type=named(b.m, "EXT-300", "IfcWallType"))
 
 
 def room(b, storey, name, at, x, y):
     space = b.box(b.make("IfcSpace", name, at=at), x, y, 2.5)
     api.aggregate.assign_object(b.m, products=[space], relating_object=storey)
+    return space
 
 
 def halves(b, storey):
@@ -571,6 +671,11 @@ MISTAKES = {  # what is wrong: how to build it on a terrace beside the house (g 
         lambda b, g, f: setattr(terrace_wall(b, g)[1], "OverallWidth", None), ["wrong size: Door"]),
     "a beam placed in millimetres": (
         lambda b, g, f: thing(b, "IfcBeam", g, M(4000, 3000, 2.5), 4, 0.2, 0.3), ["wrong size: Thing"]),
+    "a beam 4 km long": (
+        lambda b, g, f: thing(b, "IfcBeam", g, M(22, 3, 2.5), 4000, 0.2, 0.3), ["wrong size: Thing"]),
+    "a pipe as thin as a hair": (
+        lambda b, g, f: thing(b, "IfcPipeSegment", g, M(22, 3, 2.5), 4, 0.0001, 0.0001), ["wrong size: Thing"]),
+    "a door that lies in a slab": (lambda b, g, f: hatch(b, g), []),
     "a door that only its wall gives a storey": (
         lambda b, g, f: api.spatial.unassign_container(b.m, products=[terrace_wall(b, g)[1]]), ["no container: Door"]),
     "a room on no storey": (
@@ -582,8 +687,15 @@ MISTAKES = {  # what is wrong: how to build it on a terrace beside the house (g 
     "a chair of the wrong storey": (
         lambda b, g, f: thing(b, "IfcFurniture", f, M(23, 3, 0), 0.5, 0.5, 0.9), ["wrong height: Thing"]),
     "a wall of the storey below": (lambda b, g, f: b.wall("Wall", g, M(3, 3, 3), 2, 0.1), ["wrong height: Wall"]),
-    "a storey without its elevation": (
+    "a railing without the height of its storey": (
+        lambda b, g, f: thing(b, "IfcRailing", f, M(22, 5, 0), 4, 0.05, 1), ["wrong height: Thing"]),
+    "a beam under its storey": (lambda b, g, f: thing(b, "IfcBeam", f, M(22, 5, 2.4), 4, 0.2, 0.3), []),
+    "a mat on the upper floor": (lambda b, g, f: thing(b, "IfcFurniture", f, M(3, 3, 3), 1, 1, 0.008), []),
+    "a storey half a storey higher": (lambda b, g, f: split_level(b, g), []),
+    "a storey with the wrong elevation": (
         lambda b, g, f: setattr(f, "Elevation", 0.0), ["storey mismatch: First Floor"]),
+    "a storey without its elevation": (
+        lambda b, g, f: setattr(f, "Elevation", None), ["storey mismatch: First Floor"]),
     "a window in no wall": (
         lambda b, g, f: filling(b, "IfcWindow", "Window", g, M(23, 3, 1), 1, 1), ["not in a wall: Window"]),
     "a door beside its wall": (lambda b, g, f: terrace_wall(b, g, across=0.2), ["not in a wall: Door"]),
@@ -626,17 +738,29 @@ MISTAKES = {  # what is wrong: how to build it on a terrace beside the house (g 
         ["overlap: Thing"]),
     "two rooms on top of each other": (
         lambda b, g, f: [room(b, g, "A", M(22, 5, 0), 4, 4), room(b, g, "B", M(24, 6, 0), 4, 2)], ["overlap: A"]),
+    "a part of a room": (
+        lambda b, g, f: room(b, room(b, g, "Room", M(22, 5, 0), 4, 4), "Part", M(22, 5, 0), 2, 4), []),
     "a room that reaches into a wall": (
         lambda b, g, f: [b.wall("Wall", g, M(22, 5, 0), 4, 0.2), room(b, g, "Room", M(22, 5.1, 0), 4, 4)],
         ["overlap: Room"]),
     "layers thicker than the wall": (lambda b, g, f: layered_wall(b, g, 0.2), ["wrong layers: Wall"]),
     "layers beside the wall": (lambda b, g, f: layered_wall(b, g, 0.3, offset=-0.3), ["wrong layers: Wall"]),
+    "layers along the wall": (lambda b, g, f: layered_wall(b, g, 4.0, length=0.3), ["wrong layers: Wall"]),
+    "layers of a round wall": (lambda b, g, f: round_wall(b, g, 90), []),
+    "layers of a slightly round wall": (lambda b, g, f: round_wall(b, g, 25), []),
     "layers of a slab": (lambda b, g, f: layered_slab(b, g, 0.0), []),
     "layers above the slab": (lambda b, g, f: layered_slab(b, g, -0.2), ["wrong layers: Slab"]),
     "two columns in one place": (
         lambda b, g, f: [thing(b, "IfcColumn", g, M(23, 3, 0), 0.3, 0.3, 2.7) for _ in "ab"], ["twice: Thing"]),
     "a floating column": (
         lambda b, g, f: thing(b, "IfcColumn", g, M(23, 3, 0.5), 0.3, 0.3, 2.0), ["floating: Thing"]),
+    "a floating wall with a door": (lambda b, g, f: terrace_wall(b, g, up=0.4), ["floating: Wall"]),
+    "two floating walls that meet": (
+        lambda b, g, f: [b.wall("A", g, M(22, 5, 0.2), 4, 0.2), b.wall("B", g, M(22.2, 5.2, 0.2, 90), 4, 0.2)],
+        ["floating: A", "floating: B"]),
+    "a stair with a landing": (lambda b, g, f: stair(b, g, 0.2), []),
+    "a floating stair": (
+        lambda b, g, f: thing(b, "IfcStairFlight", g, M(23, 3, 0.5), 2, 1, 1.5), ["floating: Thing"]),
     "a cupboard on a wall": (
         lambda b, g, f: [b.wall("Wall", g, M(22, 5, 0), 4, 0.2),
                          thing(b, "IfcFurniture", g, M(23, 5.2, 1.5), 1, 0.35, 0.7)], []),
@@ -812,6 +936,8 @@ def rule_set():
         ("optional value", wall, [fire(value="F90", cardinality="optional")], "required", "proven"),
         ("names in plain letters", wall, [Attribute("Name", text(pattern="[A-Za-z0-9_ .-]+"))], "required", "proven"),
         ("names of at least two letters", wall, [Attribute("Name", text(minLength="2"))], "required", "proven"),
+        ("names of at most fifty letters", wall, [Attribute("Name", text(maxLength="50"))], "required", "proven"),
+        ("names without a slash", wall, [Attribute("Name", text(pattern="[^/]+"))], "required", "proven"),
         # IfcTester reads these in another way than the standard: "FALSE" selects what is true, and so on.
         ("boolean in capitals", outside("Pset_WallCommon", "FALSE"), [fire()], "optional", "not standard"),
         ("class in mixed case", [Entity("IfcWall")], [fire()], "required", "not standard"),
@@ -858,22 +984,52 @@ def test_prove_ids_verdicts():
     json.dumps(report)
 
 
+def fire_rule(model, ratings, applies_to=None, **options):
+    """What prove_ids says about a rule for `Fire.Rating`. The ratings are those of the given elements."""
+    for product, value in ratings:
+        pset = api.pset.add_pset(model, product=product, name="Fire")
+        api.pset.edit_pset(model, pset=pset, properties={"FireRating": value}, should_purge=False)
+        assert element_util.get_pset(product, "Fire", should_inherit=False)["FireRating"] == value
+    file, rule = ids.Ids(title="Rules"), ids.Specification(name="Fire", ifcVersion=["IFC4"])
+    rule.set_usage("required")
+    rating = dict(propertySet="Fire", baseName="FireRating", dataType="IFCLABEL", **options)
+    rule.applicability, rule.requirements = [applies_to or ids.Entity("IFCWALL")], [ids.Property(**rating)]
+    file.specifications.append(rule)
+    file.to_xml(str(TEMP / "fire.ids"))
+    report = quiet(program("ifc-ids", "prove_ids").prove, str(TEMP / "fire.ids"), save(model, "fire.ifc"))
+    return report["specifications"][0]
+
+
 def test_prove_ids_passes_over_empty_properties_of_the_type():
     """The type of the wall has the same property without a value. That of the wall counts."""
     model, _ = build(bare=True)
     wall, kind = named(model, "Wall G Inner"), named(model, "INT-100", "IfcWallType")
-    for product, value in ((wall, "F90"), (kind, None)):
-        pset = api.pset.add_pset(model, product=product, name="Fire")
-        api.pset.edit_pset(model, pset=pset, properties={"Rating": value}, should_purge=False)
-    assert element_util.get_psets(kind)["Fire"]["Rating"] is None
-    file, rule = ids.Ids(title="Rules"), ids.Specification(name="Fire", ifcVersion=["IFC4"])
-    rule.set_usage("required")
-    rating = dict(propertySet="Fire", baseName="Rating", dataType="IFCLABEL", value="F90")
-    rule.applicability, rule.requirements = [ids.Attribute("Name", wall.Name)], [ids.Property(**rating)]
-    file.specifications.append(rule)
-    file.to_xml(str(TEMP / "empty.ids"))
-    report = quiet(program("ifc-ids", "prove_ids").prove, str(TEMP / "empty.ids"), save(model, "empty.ifc"))
-    assert [s["verdict"] for s in report["specifications"]] == ["proven"], report
+    rule = fire_rule(model, [(wall, "F90"), (kind, None)], ids.Attribute("Name", wall.Name), value="F90")
+    assert rule["verdict"] == "proven", rule
+
+
+def test_prove_ids_tries_a_wrong_value_where_there_is_one():
+    """The value is optional, and the first wall has none."""
+    allowed = dict(value=ids.Restriction(options={"enumeration": ["F30", "F90"]}), cardinality="optional")
+    model, _ = build(bare=True)
+    first, *others = model.by_type("IfcWall")
+    rule = fire_rule(model, [(first, None), *((wall, "F90") for wall in others)], **allowed)
+    assert (rule["verdict"], rule["result"]) == ("proven", "pass"), rule
+    model, _ = build(bare=True)
+    rule = fire_rule(model, [(wall, None) for wall in model.by_type("IfcWall")], **allowed)
+    assert rule["verdict"] == "partly" and "no element has a value" in rule["requirements"][0]["note"], rule
+
+
+def test_prove_ids_says_when_nobody_filled_a_property_in():
+    """Some programs then write the name of the property as its value, so that a rule for "any value" passes."""
+    model, _ = build(bare=True)
+    first, second, *others = model.by_type("IfcWall")
+    rule = fire_rule(model, [(first, "F90"), (second, "Fire Rating"), *((wall, "FIRE_RATING") for wall in others)])
+    count = len(others)
+    assert rule["requirements"][0]["values"] == {"FIRE_RATING": count, "F90": 1, "Fire Rating": 1}
+    assert f"{count + 1} of {count + 2} values are only the name of the property" in " ".join(rule["notes"]), rule
+    model, _ = build(bare=True)
+    assert fire_rule(model, [(wall, "F90") for wall in model.by_type("IfcWall")])["notes"] == []
 
 
 def test_prove_ids_reports_a_broken_file():
@@ -1040,6 +1196,7 @@ def test_anonymise_removes_the_place_where_a_model_was_before(schema):
     if schema == "IFC4X3":
         system = model.by_type("IfcProjectedCRS")[0]
         model.create_entity("IfcWellKnownText", 'PROJCS["Hafen",PARAMETER["false_easting",5997300]]', system)
+        model.create_entity("IfcGeographicCRS", Name="EPSG:4326", Description="Hafen")
     source, target = save(model, f"moved-{schema}.ifc"), str(TEMP / f"moved-{schema}-clean.ifc")
     assert "59973" in pathlib.Path(source).read_text()
     report = program("ifc-anonymise", "anonymise").clean(source, target)
@@ -1092,19 +1249,49 @@ def cleaned(name, texts, people=(), prepare=None, **options):
     return [after[f"Text {i}"] for i in range(len(texts))], report
 
 
-def test_anonymise_finds_a_name_in_every_spelling():
-    """Next to an underscore, which many type names use, and with an umlaut or without."""
-    composed = "Wand Mu\u0308ller"  # as macOS writes it
-    texts = ["Mueller_Wand_24", "Wand Müller", "WAND MÜLLER", composed, "Wand von Krueger", "Nord_Krüger",
-             "Krügerstraße 3", "Hafengasse, Nord"]
+@pytest.mark.parametrize("umlauts, others", [("NFC", "NFC"), ("NFC", "NFD"), ("NFD", "NFC")])
+def test_anonymise_finds_a_name_in_every_spelling(umlauts, others):
+    """Next to an underscore, which many type names use, and with an umlaut or without. macOS writes one as two
+    characters (NFD), in the name or in the other texts."""
+    texts = ["Mueller_Wand_24", "Wand Müller", "WAND MÜLLER", "Wand von Krueger", "Nord_Krüger", "Krügerstraße 3",
+             "Hafengasse, Nord", "Beckstraße 12"]
+    texts = [unicodedata.normalize(others, text) for text in texts]
+    people = ["Mueller", "Beck", unicodedata.normalize(umlauts, "Architekten Krüger")]
     street = lambda model: setattr(model.by_type("IfcSite")[0], "SiteAddress", model.create_entity(
         "IfcPostalAddress", AddressLines=["Hafengasse 12"]))
-    after, report = cleaned("spelling", texts, ["Mueller", None, "Architekten Krüger"], street, terms=["HM=X"])
-    assert after == ["removed_Wand_24", "Wand removed", "WAND removed", "Wand removed", *texts[4:]]
+    after, report = cleaned(f"spelling-{umlauts}-{others}", texts, people, street, terms=["HM=X"])
+    assert after == ["removed_Wand_24", "Wand removed", "WAND removed", *texts[3:]]
     parts = report["you_decide"]["parts of removed names in other texts"]["most_common"]
     assert {p["value"]: p["times"] for p in parts} == {"krueger": 2, "hafengasse": 1}, "reported, but not replaced"
-    assert report["inside_longer_words"] == {"Krüger": ["Krügerstraße"]} and not report["still_present"]
-    assert "Nothing matched --term HM" in report["result"]
+    assert report["inside_longer_words"] == {"Krüger": ["Krügerstraße"], "Beck": ["Beckstraße"]}
+    assert not report["still_present"] and "Nothing matched --term HM" in report["result"]
+
+
+def test_anonymise_removes_the_name_of_a_bridge():
+    """In IFC4X3 the thing that is built can also be a bridge, a road or a railway."""
+    model, _ = build("IFC4X3")
+    site, name = model.by_type("IfcSite")[0], "Talbrücke Kirchheim"
+    bridge = api.root.create_entity(model, ifc_class="IfcBridge", name=name)
+    bridge.LongName = f"Neubau {name} A7"
+    api.aggregate.assign_object(model, products=[bridge], relating_object=site)
+    note(model, bridge, Client="Autobahn Nord", Spannweite="weit")
+    note(model, model.by_type("IfcWall")[0], Lage=f"{name}, Achse 10")
+    report = program("ifc-anonymise", "anonymise").clean(save(model, "bridge.ifc"), str(TEMP / "bridge-clean.ifc"))
+    clean = ifcopenshell.open(report["written"])
+    bridge, wall = clean.by_type("IfcBridge")[0], clean.by_type("IfcWall")[0]
+    assert (bridge.Name, bridge.LongName, clean.by_type("IfcBuilding")[0].Name) == ("Bridge 1", None, "Building 1")
+    assert element_util.get_pset(bridge, "Notes", "Client") == "removed"
+    assert element_util.get_pset(wall, "Notes", "Lage") == "removed, Achse 10"
+    assert not [text for text in map(str, clean) if "Kirchheim" in text or "Autobahn" in text]
+
+
+def test_anonymise_leaves_answers_alone():
+    """The building was checked: "No". That is no name, and the same answer elsewhere has to stay."""
+    answers = ["Nein", "False", "open", "n/a", "Entwurf"]
+    checked = lambda model: note(model, model.by_type("IfcBuilding")[0], **dict(zip(
+        ("Geprüft", "Approved", "Checked by", "Contact", "Projekt Nr"), answers)))
+    after, report = cleaned("answers", answers, prepare=checked)
+    assert after == answers and not report["also_replaced_elsewhere"]
 
 
 def test_anonymise_leaves_levels_and_rebar_alone():
@@ -1112,15 +1299,17 @@ def test_anonymise_leaves_levels_and_rebar_alone():
     ordinary = [
         "EG +0.00 (112.50)", "OG +3.50 (115.20)", "+10.5 (112.50)", "OKFF +0.000 - 3.500", "Bügel 12@12.5cm",
         "Rebar #4@12.5", "HA10@15.0", "Trennwand mobil 1200 / 2400", "https://www.example.com/media/x.png", "M 1:50",
+        "Zweischalig 240+115 (0.24)", "Trapezblech 100+275/750-1.00", "Fenster 1+1 1010/1260",
     ]
     assert cleaned("ordinary-texts", ordinary)[0] == ordinary
     private = [
         "+49 381 1234567", "+49 (0)381 498-1234", "+1.415.555.2671", "+49.381 1234567", "mobil 0171 1234567",
         "Tel. 0381/498-1234", "a.b@mail.example.com", "D:/Projekte/Dreyer/Haus.rvt", r"D:\Projekte\Haus.rvt",
-        "/home/erika/haus.ifc", "file://server01/erika/haus.ifc",
+        "/home/erika/haus.ifc", "file://server01/erika/haus.ifc", "smb://erika@server01/Projekte/haus.dwg",
+        "file:///Projekte%20Dreyer/haus.png", "File://server01:445/Dreyer/haus.png",
     ]
     assert cleaned("private-texts", private)[0] == [
-        *["removed"] * 4, "mobil removed", "Tel. removed", *["removed"] * 5
+        *["removed"] * 4, "mobil removed", "Tel. removed", *["removed"] * 8
     ]
 
 
@@ -1146,8 +1335,13 @@ def test_anonymise_names_what_it_leaves():
     model, _ = build("IFC4X3")
     note(model, model.by_type("IfcWall")[0], Zustand="gut")
     next(p for p in model.by_type("IfcProperty") if p.Name == "Zustand").Specification = "laut Hansen"
+    new = lambda cls, **values: model.create_entity(cls, GlobalId=ifcopenshell.guid.new(), **values)
+    new("IfcPermit", Name="Bauantrag", LongDescription="Antrag von Hansen")
+    new("IfcWorkPlan", Name="Plan", Purpose="für Hansen", CreationDate="2026-01-01", StartTime="2026-01-01")
+    model.create_entity("IfcDocumentInformation", "D1", "Gutachten", IntendedUse="nur für Hansen")
     report = program("ifc-anonymise", "anonymise").clean(save(model, "4x3.ifc"), str(TEMP / "4x3-clean.ifc"))
-    assert "laut Hansen" in json.dumps(report["you_decide"]["descriptions"])
+    listed = {each["value"] for each in report["you_decide"]["descriptions"]["most_common"]}
+    assert {"laut Hansen", "Antrag von Hansen", "für Hansen", "nur für Hansen"} <= listed
 
 
 def test_anonymise_says_when_an_option_did_nothing():
@@ -1167,6 +1361,19 @@ def test_anonymise_can_keep_groups_and_change_ids():
     kept = ifcopenshell.open(report["written"])
     assert kept.by_type("IfcMapConversion") and kept.by_type("IfcBuilding")[0].Name == "Haus Müller"
     assert not [e for e in kept.by_type("IfcPerson") if e.FamilyName == "Mustermann"]
+
+    # The project goes, the people stay, also when a property of the building repeats their names.
+    model = ifcopenshell.open(source)
+    note(model, model.by_type("IfcBuilding")[0], Architekt="Architekturbüro Muster GmbH", Bearbeiter="Mustermann")
+    report = run(save(model, "who.ifc"), str(TEMP / "who-kept.ifc"), keep=("people", "organisations", "addresses"))
+    kept, before = ifcopenshell.open(report["written"]), ifcopenshell.open(str(TEMP / "who.ifc"))
+    for cls in ("IfcPerson", "IfcOrganization", "IfcAddress"):
+        assert list(map(str, kept.by_type(cls))) == list(map(str, before.by_type(cls))) != []
+    notes = element_util.get_pset(kept.by_type("IfcBuilding")[0], "Notes")
+    assert (notes["Architekt"], notes["Bearbeiter"]) == ("removed", "removed") and not report["still_present"]
+    parts = report["you_decide"]["parts of removed names in other texts"]["most_common"]
+    assert {"mustermann", "architekturbuero muster gmbh"} <= {p["value"] for p in parts}, "and the report says so"
+
     model = ifcopenshell.open(source)
     wall, other = model.by_type("IfcWall")[:2]
     as_uuid = lambda element: str(uuid.UUID(ifcopenshell.guid.expand(element.GlobalId)))
@@ -1204,12 +1411,9 @@ def test_anonymise_on_the_command_line():
 
 
 def test_anonymise_does_not_hang_on_a_long_text_without_spaces():
-    model, _ = build(bare=True)
-    pset = api.pset.add_pset(model, product=model.by_type("IfcWall")[0], name="Picture")
-    api.pset.edit_pset(model, pset=pset, properties={"Data": "0a1b2c3d" * 12_500 + " x@example.com"})
-    start = time.time()
-    report = quiet(program("ifc-anonymise", "anonymise").scan, save(model, "long.ifc"))
-    assert [item["value"] for item in report["clean_removes"]["texts"]] == ["x@example.com"]
+    long, start = "0a1b2c3d" * 12_500, time.time()
+    after, report = cleaned("long", [f"{long} x@example.com", f"{long} weberk"], ["Weber"])
+    assert after == [f"{long} removed", f"{long} weberk"] and report["inside_longer_words"] == {"Weber": ["weberk"]}
     assert time.time() - start < 20, "it took minutes when the search began anew at every letter"
 
 

@@ -23,8 +23,11 @@ selector syntax, and measures the space that two elements share.
 - `--clearance 0.05` also lists the pairs with less than 5 cm between them.
 - For the distance between two elements, use their GlobalIds as queries, in single
   quotes because of the `$` in some of them, and a clearance that is surely larger.
-- `unclear` means that the surface of one of the two is not closed, so it has no
+- `unclear` means that one of the two is only a face or an open surface, so it has no
   inside. Look at these pairs yourself.
+- In IFC2X3, ducts, pipes and cable conduits are all `IfcFlowSegment` and
+  `IfcFlowFitting`, and only the class of the type tells them apart. This query finds the
+  ducts: `'IfcDistributionElement, query:"type.class"*=Duct'`.
 
 Do not use IfcOpenShell's own `clash_intersection_many` or `clash_collision_many`, nor
 IfcClash, which is built on them. The first missed 31 of 112 clashes between two public

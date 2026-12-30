@@ -157,6 +157,23 @@ def faces(b, polygons):
     return [entity("IfcFace", [entity("IfcFaceOuterBound", loop, True)]) for loop in loops]
 
 
+def old_services():
+    """An IFC2X3 file: pipes, ducts and conduits are all IfcFlowSegment, and only the class of the type differs."""
+    b = bench("IFC2X3")
+    kinds = {"pipe": "Pipe", "duct": "Duct", "conduit": "CableCarrier", "unknown": None}
+    for x, (name, kind) in enumerate(kinds.items()):
+        for cls in ("Segment", "Fitting"):
+            at = models.matrix(x, 0, 1 if cls == "Fitting" else 0)
+            piece = b.make(f"IfcFlow{cls}", f"{name} {cls.lower()}", b.storey, at)
+            b.box(piece, 0.1, 2, 0.1)
+            if kind:
+                type_ = b.make(f"Ifc{kind}{cls}Type", name)
+                ifcopenshell.api.type.assign_type(b.m, related_objects=[piece], relating_type=type_)
+    b.wall("wall", b.storey, models.matrix(-1, 0.5), 9, 0.2)
+    b.done()
+    return save(b.m, "old services.ifc")
+
+
 def cut_cabinets(b, count=1, whole=False):
     """Cabinets of 1 m3 with one type, which holds their shape, as exporters write furniture. Half of the first is
     cut away by an opening. With whole=True the opening belongs to the assembly that this cabinet is part of."""

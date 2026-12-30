@@ -357,7 +357,8 @@ def load(path):
                 raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
     ifcopenshell.get_log()  # reading the log empties it
     model = ifcopenshell.open(path)
-    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
     if lost:
         raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     return model

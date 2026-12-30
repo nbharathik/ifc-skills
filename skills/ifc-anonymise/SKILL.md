@@ -40,10 +40,11 @@ which the program sets up so that git ignores it, and delete it when the job is 
 `clean_removes` goes away without further questions: people, organisations,
 addresses, location, project names, properties of the project, the site and the
 building that are called Client, Verfasser, Projektnummer and the like, and e-mail
-addresses, phone numbers and file paths in any text. A removed name also goes wherever
-else it appears. A name that stands only in the description of the project or in the
-file name is not known to the program: pass it as `--term`. The software and the
-companies that only made it stay (`software_stays`).
+addresses, phone numbers and file paths in any text. A bridge, a road or a railway
+counts as a building. A removed name also goes wherever else it appears. A name that
+stands only in the description of the project or in the file name is not known to the
+program: pass it as `--term`. The software and the companies that only made it stay
+(`software_stays`).
 
 `you_decide` needs a person:
 
@@ -70,7 +71,7 @@ python <this folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lin
 |---|---|
 | `--term "old=new"` | replaces a word everywhere, also inside longer texts; without `=` it becomes "removed". Repeat it |
 | `--property NAME` | blanks every property with this name. Repeat it |
-| `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts` |
+| `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts`. The names of kept people, organisations and addresses are not replaced in other texts either. A person who is not kept also goes from a kept `project` |
 | `--new-ids` | new GlobalIds, so nobody can match the elements by their id, also where a program repeats the id in a name, a tag or a property. Issues and schedules that refer to the old ids no longer fit. The element numbers that Revit writes into tags and names stay |
 
 Think of the words nobody put in a field: the client's short name, the street, the
@@ -89,7 +90,8 @@ a `--term`. `not_listed` in the report says what the program does not show you.
   them is an ordinary word, as in the colour "Weiß" after a person called Weiß, clean
   again with `--term "Weiß=Weiß"`: the same word on both sides leaves it alone.
 - `inside_longer_words` shows the words in which a removed name survives, such as a
-  street named after a person. Pass each word that has to go as a `--term`.
+  street named after a person. Pass each word that has to go as a `--term`. Names of
+  fewer than four letters are not listed: search the new file for them yourself.
 - `you_decide` is computed again from the new file. Go through it once more.
 - `before` and `after` must match.
 

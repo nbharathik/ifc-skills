@@ -1,7 +1,7 @@
 # Fast mode for the `ifc` skill: keeps one IFC model in memory.
 # Copy to <project>/.ifc-skills/ifcs.py and run from the project root.
 """python .ifc-skills/ifcs.py open <model.ifc> | exec <script.py> | close"""
-import contextlib, hmac, io, json, os, secrets, socket, subprocess, sys, threading, time, traceback
+import contextlib, hmac, io, json, logging, os, secrets, socket, subprocess, sys, threading, time, traceback
 from pathlib import Path
 HERE = Path.cwd() / ".ifc-skills"  # the project's scratch folder, wherever this file is
 SESSION, LOG, IDLE = HERE / "session.json", HERE / "ifcs.log", 30 * 60
@@ -70,7 +70,8 @@ def serve(path):
     import ifcopenshell
     before, start = stamp(path), time.time()
     base = {"model": ifcopenshell.open(path), "IFC_PATH": path}
-    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
     if lost:
         sys.exit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     base["LOAD_SECONDS"] = round(time.time() - start, 2)
@@ -103,22 +104,28 @@ def serve(path):
                 reply = {"ok": False, "error": "unauthorized"}
             elif req.get("op") == "exec":
                 out, watch, done, script, start = io.StringIO(), Watch(), threading.Event(), req["name"], len(logged())
+                scope = {**base, "__name__": "__main__", "__file__": script}
                 base["model"].transaction = watch
                 threading.Thread(target=end_with, args=(conn, done), daemon=True).start()
                 os.chdir(HERE.parent)  # the last script may have gone elsewhere
                 sys.path[0] = os.path.dirname(script)
                 try:
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                        exec(compile(req["code"], script, "exec"), {**base, "__name__": "__main__", "__file__": script})
+                        exec(compile(req["code"], script, "exec"), scope)
                 except BaseException as error:
                     if not isinstance(error, SystemExit) or error.code:
                         reply.update(ok=False, traceback=traceback.format_exc())
+                # As when Python ends: files that the script left open are written, and its logging is over.
+                for name, module in list(sys.modules.items()):  # a helper file may be corrected before the next script
+                    file = str(getattr(module, "__file__", ""))
+                    if name != "__main__" and file.startswith(str(HERE)) and "site-packages" not in file:
+                        vars(sys.modules.pop(name)).clear()
+                scope.clear()
+                logging.root.handlers.clear()
+                logging.root.setLevel(logging.WARNING)
                 # What other programs print that the script has started goes to the log.
                 reply["output"] = out.getvalue() + logged(start).decode("utf-8", "replace")
                 done.set()
-                for name, module in list(sys.modules.items()):  # a helper file may be corrected before the next script
-                    if name != "__main__" and str(getattr(module, "__file__", "")).startswith(str(HERE)):
-                        del sys.modules[name]
                 # Memory must hold what the file holds. After a script that changed the model this
                 # server ends, saved or not, and the next command reads the file again.
                 if watch.changed or base["model"].transaction is not watch:
@@ -153,7 +160,8 @@ def open_model(path):
     # On Windows with a hidden console. Without one, each program that a script starts would open a window of its own.
     detach = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
               if os.name == "nt" else {"start_new_session": True})
-    with open(LOG, "w", encoding="utf-8") as log:
+    LOG.write_bytes(b"")
+    with open(LOG, "a", encoding="utf-8") as log:  # a program that an earlier script started may still write to it
         proc = subprocess.Popen([sys.executable, __file__, "serve", path],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, **detach)
     while (s := session()) in (None, old):
@@ -170,7 +178,7 @@ def open_model(path):
 
 def run(script):
     s = session()
-    if s and (s["stamp"] != stamp(s["path"]) or not ping(s)):  # changed, or idle and gone
+    if s and (not ping(s) or s["stamp"] != stamp(s["path"])):  # idle and gone, or changed, perhaps during the wait
         print(json.dumps(report := open_model(s["path"])), file=sys.stderr)
         s = session() if report["ok"] else None
     reply = {"ok": False, "error": "no model is open", "fix": "python .ifc-skills/ifcs.py open <model.ifc>"}

@@ -23,8 +23,8 @@ masses are converted to SI units first. Two large models can take minutes.
 2. `matched_by`. Mostly `Tag` or `place` means the exporter writes new GlobalIds
    on every export.
 3. `added`, `deleted`, and `changed_by_class`, which counts for each class what changed:
-   shape, opening, position, storey, type, material, property, and `in opening of` when a
-   door or window has lost its wall.
+   shape, opening, position, orientation, storey, type, material, property, and
+   `in opening of` when a door or window has lost its wall.
 4. `most_changed`. One fact that changed on hundreds of elements is almost always
    an export setting. Give it one sentence, not hundreds of rows.
 5. `types`. A change on a type or a storey is counted once, there, and not again on
@@ -39,20 +39,17 @@ volume if the shape is closed. For an opening they list what only one file has.
 by class and storey; then changed data; then export noise in one line. Give the
 GlobalId with every name.
 
-**One line each, not one per element:** a whole model that was shifted; classes that
-were renamed because the schema differs (`IfcWallStandardCase` to `IfcWall`); proxies
-that became real classes; and shapes that an exporter now draws in another way, such
-as faces instead of solids (`warnings` says so, and these changes have `drawn_as`).
+**One line each, not one per element:** a whole model that was shifted, with what did
+not move along (`warnings` has both); classes that were renamed because the schema
+differs (`IfcWallStandardCase` to `IfcWall`); proxies that became real classes; and
+shapes that an exporter now draws in another way, such as faces instead of solids
+(`warnings` says so, and these changes have `drawn_as`).
 
 **Do not use IfcDiff instead.** It never reports opening sizes or materials: a door
 opening 30 cm taller is "no change". With its defaults, 0.8 compares shapes only and
 0.9 shapes and attributes, so a changed property or storey is "no change" too. On 0.8
 with `container` or `aggregate`, unchanged elements are reported as changed, even
 between two identical files.
-
-**After an edit**, compare the original with the edited copy. The report must
-show the change the user asked for and nothing else. If it shows more, stop and
-find out why before handing the file over.
 
 **To show the result**, send the GlobalIds of added and changed elements to the
 IFC Viewer if it is connected (`viewer.md`), or draw them with

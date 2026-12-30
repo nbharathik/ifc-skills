@@ -51,8 +51,10 @@ FRONT = ("IfcDoor", "IfcWindow")
 DISAGREE = 0.05  # a stored area or volume further than this from the shape is flagged
 SAME = 0.02  # closer than this counts as equal when shapes are compared with themselves
 PARALLEL = 0.985  # cosine of 10 degrees
-# Least and most are the smallest and largest area another program can fairly store for the same shape.
-Shape = collections.namedtuple("Shape", "volume surface area least most thickness how length", defaults=(None,) * 8)
+# Least and most are the smallest and largest area another program can fairly store for the same shape, and with all
+# its openings closed the area is `closed` times as large.
+Shape = collections.namedtuple(
+    "Shape", "volume surface area least most thickness closed how length", defaults=(None,) * 9)
 
 
 def si_factor(unit):
@@ -173,7 +175,7 @@ def enclosed(faces, corners, items):
 
 
 def main_face(element, corners, normals, volume, up, declared):
-    """The area of a wall, slab or plate as seen along its thin direction: (area, least, most, thickness).
+    """The area of a wall, slab or plate as seen along its thin direction: (area, least, most, thickness, closed).
 
     Openings do not count. With one solid per layer, the layers count once. The thickness is None if it varies.
     Returns None for shapes that are not flat: curved walls, folded roofs, pieces that face each other."""
@@ -200,24 +202,28 @@ def main_face(element, corners, normals, volume, up, declared):
     front, everything = seen[parallel].sum() / 2, seen.sum() / 2
     if thick < 1e-4 or front < 0.5 * everything:
         return None
-    if front > (1 - SAME) * everything and abs(front * thick - volume) <= SAME * volume:
-        return front, front, front, thick  # one plain plate, like most elements
     across = np.linalg.svd(direction[None])[2][1:].T
+    closed = shapely.MultiPoint(corners.reshape(-1, 3) @ across).convex_hull.area * thick / volume
+    if front > (1 - SAME) * everything and abs(front * thick - volume) <= SAME * volume:
+        return front, front, front, thick, closed  # one plain plate, like most elements
     outline = shapely.union_all(shapely.polygons(corners[seen > 0.01 * size] @ across), grid_size=1e-6).area
     if not outline:
         return None
     times = front / outline  # 1.5 if a second layer stands in front of half of the wall, which does not change its area
-    area, layers = everything / round(times) if abs(times - round(times)) < 0.15 else outline, math.ceil(times - 0.03)
-    area = min(area, outline)
+    layers = round(times)
+    if abs(times - layers) > 0.06 * layers:  # they differ in size, so their average is not the area
+        layers = 1
+    area = outline if layers < 2 else min(everything / layers, outline)
     if layers > 1 and abs(front / layers * thick - volume) <= SAME * volume:
-        return front / layers, volume / thick, outline, thick
-    return (area, volume / thick, outline, None) if volume >= 0.5 * area * thick else None
+        return front / layers, volume / thick, outline, thick, closed
+    return (area, volume / thick, outline, None, closed) if volume >= 0.5 * area * thick else None
 
 
 def straight(element, corners, normals, volume, metres):
     """The length of a pipe, duct, beam and the like: the side that gives the volume when it is multiplied by the
     cross-section. None if there is no such side, because it is bent, or if it may be the width of a short piece.
-    Pipes and ducts often have a connection at each end, which settles it."""
+    Pipes and ducts often have a connection at each end, which settles it. A profile with a name, such as
+    IfcRectangleProfileDef, is mostly the cross-section, but some programs draw a beam lying on its side."""
     size = np.linalg.norm(normals, axis=1)
     axes = np.linalg.eigh(normals.T @ (normals / np.maximum(size, 1e-12)[:, None]))[1]
     sides, sections = np.ptp(corners.reshape(-1, 3) @ axes, axis=0), abs(normals @ axes).sum(0) / 2
@@ -228,7 +234,11 @@ def straight(element, corners, normals, volume, metres):
         for side in fits:
             if same(side, np.linalg.norm(ports[0] - ports[1])):
                 return side
-    return longest if longest in fits and (len(fits) == 1 or longest > 2 * second) else None
+    solids = [item for r in body(element) for item in representation_util.resolve_base_items(r)]
+    drawn = [s.Depth * metres for s in solids if s.is_a("IfcExtrudedAreaSolid")
+             and s.SweptArea.is_a("IfcParameterizedProfileDef") and len(solids) == 1]
+    clear = len(fits) == 1 or longest > (2 if all(same(depth, longest) for depth in drawn) else 8) * second
+    return longest if longest in fits and clear else None
 
 
 def body(element):
@@ -319,16 +329,17 @@ def measure(model, elements, quantities, metres):
             if shape.id in holes:
                 holes[shape.id] = normals @ matrix[:3, :3].T
                 continue
-            if any(map(element.is_a, FRONT)):  # its thinnest side goes through the wall
+            if any(map(element.is_a, FRONT)):  # its thinnest side goes through the wall, if it is clear which that is
                 sides = np.ptp(vertices, axis=0)
-                fronts[shape.id] = matrix[:3, sides.argmin()], np.sort(sides)[1:].prod()
+                thin, width, height = np.sort(sides)
+                fronts[shape.id] = (matrix[:3, sides.argmin()], width * height) if thin < width / 2 else (None, 0)
             if volume is None or incomplete(model, element, geometry):
                 found[shape.id] = Shape()
                 continue
             surface = np.linalg.norm(normals, axis=1).sum()
-            area, how, up, long = (None,) * 4, None, matrix[2, :3], None
+            area, how, up, long = (None,) * 5, None, matrix[2, :3], None
             if element.is_a("IfcSpace"):
-                area, how = (abs(normals @ up).sum() / 2,) * 3 + (None,), "floor of the room, seen from above"
+                area, how = (abs(normals @ up).sum() / 2,) * 3 + (None,) * 2, "floor of the room, seen from above"
             elif any(map(element.is_a, LONG)):
                 long = straight(element, corners, normals, volume, metres)
             elif any(map(element.is_a, FLAT)):
@@ -337,13 +348,16 @@ def measure(model, elements, quantities, metres):
                 if flat:
                     area = flat
                 elif declared and 0.3 * surface <= volume / declared <= 0.5 * surface:
-                    area = (volume / declared,) * 3 + (None,)
+                    area = (volume / declared,) * 3 + (None,) * 2
                     how = f"volume / {where}, because the shape is not flat"
             found[shape.id] = Shape(volume, surface, *area, how, long)
     for i, (through, front) in fronts.items():
-        area, how = front, "width times height of the shape, frame included"
-        for normals in (holes[r.RelatingOpeningElement.id()] for r in model.by_id(i).FillsVoids):
-            if normals is not None:
+        area, how, element = front, "width times height of the shape, frame included", model.by_id(i)
+        if through is None:
+            area = (element.OverallWidth or 0) * (element.OverallHeight or 0) * metres**2 or None
+            how = "OverallWidth times OverallHeight, because the shape is about as deep as wide"
+        for normals in (holes[r.RelatingOpeningElement.id()] for r in element.FillsVoids):
+            if normals is not None and through is not None:
                 hole = abs(normals @ through)[abs(normals @ through) > PARALLEL * np.linalg.norm(normals, axis=1)]
                 if abs(hole.sum() / 2 - front) <= 0.3 * front:  # or it is for more than this one, or in another wall
                     area, how = hole.sum() / 2, "opening of the door or window"
@@ -359,7 +373,7 @@ def material_name(element):
 def check(element, quantities, shape, declared, where):
     """What cannot be right about the stored numbers of one element: (names of the quantities, what is wrong)."""
     value = lambda name: quantities.get(name, (None,))[0]
-    wrong = []
+    wrong, times = [], 3 * (shape.closed or 1)  # a gate can leave little of a wall
     if any(map(element.is_a, FRONT)) and all(map(value, ("Area", "Width", "Height"))):
         if value("Area") > (1 + DISAGREE) * value("Width") * value("Height"):
             wrong.append((("Area",), "stored Area is larger than Width times Height"))
@@ -371,7 +385,7 @@ def check(element, quantities, shape, declared, where):
         net, gross = value("NetVolume"), value("GrossVolume")
         if net is not None and abs(net - shape.volume) > max(DISAGREE * shape.volume, 2e-6):
             wrong.append((("NetVolume",), "stored NetVolume disagrees with the shape"))
-        if gross is not None and gross > 3 * shape.volume + 1e-3:
+        if gross is not None and gross > times * shape.volume + 1e-3:
             wrong.append((("GrossVolume",), "stored GrossVolume is over 3 times the shape"))
         if gross and gross < (1 - DISAGREE) * shape.volume - 2e-6:
             wrong.append((("GrossVolume",), "stored GrossVolume is smaller than the shape"))
@@ -391,7 +405,7 @@ def check(element, quantities, shape, declared, where):
         for name in ("GrossSideArea", "GrossArea"):
             if value(name) and value(name) < least:
                 wrong.append(((name,), f"stored {name} is smaller than the shape"))
-            if value(name) and value(name) > 3 * most:
+            if value(name) and value(name) > times * most:
                 wrong.append(((name,), f"stored {name} is over 3 times the shape"))
     if declared and shape.thickness and not same(declared, shape.thickness):
         wrong.append(((where.removeprefix("stored "),), f"{where}: not the thickness of the shape"))
@@ -399,6 +413,18 @@ def check(element, quantities, shape, declared, where):
         if amount <= 0 and standard(set_name):  # other sets say 0 where there is nothing, such as holes
             wrong.append(((name,), f"stored {name} is zero or negative"))
     return wrong
+
+
+def of_class(model, ifc_class):
+    """All elements of a class, and a note. IFC2X3 has no IfcPipeSegment: there only the type says that it is a pipe."""
+    try:
+        return model.by_type(ifc_class), []
+    except RuntimeError:
+        kind = f"{ifc_class}Type"
+        found = [e for e in model.by_type("IfcElement") if (type_ := element_util.get_type(e)) and type_.is_a(kind)]
+        if not found:
+            raise SystemExit(f"{model.schema} has no class {ifc_class}, and no element has an {kind}")
+        return found, [f"{model.schema} has no class {ifc_class}, so these are the elements with an {kind}"]
 
 
 def storey_of(element):
@@ -413,22 +439,28 @@ def wholes(element):
         yield element
 
 
+def has_shape(element):
+    """Whether it has a shape of its own. The axis of a wall is none."""
+    lines = {"Axis", "FootPrint", "Box"}
+    return element.Representation and any(r.RepresentationIdentifier not in lines for r in body(element))
+
+
 def pieces(element):
     """What an element without a shape of its own is made of."""
     for part in element_util.get_parts(element):
         yield part
-        if not part.Representation:
+        if not has_shape(part):
             yield from pieces(part)
 
 
 def takeoff(path, ifc_class, by="type"):
     model = load(path)
     factors = {kind: si_factor(unit_util.get_project_unit(model, kind)) for kind in UNITS}
-    every = model.by_type(ifc_class)
+    every, notes = of_class(model, ifc_class)
     selected = {e.id(): e for e in every if not e.is_a("IfcFeatureElement")}  # some files use a GlobalId twice
     left_out = len(every) - len(selected)
     for element in list(selected.values()):
-        if element.is_a("IfcElement") and not element.Representation:  # a roof often has its shape in its slabs
+        if element.is_a("IfcElement") and not has_shape(element):  # a roof often has its shape in its slabs
             selected |= {part.id(): part for part in pieces(element)}
     quantities = {i: stored(e, factors) for i, e in selected.items()}
     shapes = measure(model, list(selected.values()), quantities, factors["LENGTHUNIT"])
@@ -453,7 +485,8 @@ def takeoff(path, ifc_class, by="type"):
     sources, methods, missing = collections.Counter(), collections.Counter(), collections.Counter()
     for element in counted:
         numbers, shape = quantities[element.id()], shapes.get(element.id(), Shape())
-        type_ = element_util.get_type(element)
+        asked = [element, *(whole for whole in wholes(element) if whole.id() in empty)]  # it may stand for a whole
+        type_ = next(filter(None, map(element_util.get_type, asked)), None)
         storey = storey_of(element)
         name, long = element.Name or "", getattr(element, "LongName", None) or ""  # often a room's number and its name
         row = {
@@ -463,19 +496,20 @@ def takeoff(path, ifc_class, by="type"):
             "material": material_name(element),
         }
         if "." in by:
-            value = element_util.get_pset(element, *by.split(".", 1))
-            row[by] = "no value" if value is None else str(value)
+            values = (element_util.get_pset(e, *by.split(".", 1)) for e in asked)
+            row[by] = str(next((value for value in values if value is not None), "no value"))
         row.update({f"stored {name}": round(v[0], 6) for name, v in numbers.items()})
         row.update({f"measured {name.title()}": round(float(value), 6)
                     for name in ("volume", "area", "length") if (value := getattr(shape, name))})
         if shape.area:
             methods[shape.how] += 1
         flat = any(map(element.is_a, FLAT))
-        if not shape.volume:
-            missing["solid" if element.id() in shapes else "shape"] += 1
+        if element.id() not in shapes:
+            missing["shape"] += 1
         else:
-            missing["area"] += flat and not shape.area
-            missing["length"] += any(map(element.is_a, LONG)) and not shape.length
+            missing["volume"] += not shape.volume
+            missing["area"] += not shape.area and any(e.is_a(cls) for e in asked for cls in FLAT + FRONT)
+            missing["length"] += not shape.length and any(map(element.is_a, LONG))
         declared = declared_thickness(element, numbers, factors["LENGTHUNIT"]) if flat else (0.0, "")
         wrong = check(element, numbers, shape, *declared)
         doubts[id(row)] = {f"stored {name}" for names, _ in wrong for name in names}
@@ -507,7 +541,6 @@ def takeoff(path, ifc_class, by="type"):
     groups = collections.defaultdict(list)
     for r in rows:
         groups[r[by]].append(r)
-    notes = []
     if unit_util.get_project_unit(model, "LENGTHUNIT") is None:
         notes.append("the file names no unit of length, so its numbers were taken as metres")
     if left_out:
@@ -524,13 +557,14 @@ def takeoff(path, ifc_class, by="type"):
         notes.append("no stored quantities: every number here was measured from the shapes")
     if missing["shape"]:
         notes.append(f"{missing['shape']} of {len(rows)} elements have no shape to measure")
-    if missing["solid"]:
-        notes.append(f"{missing['solid']} shapes are not closed or not complete, so no volume is counted for them")
+    if missing["volume"]:
+        notes.append(f"no volume for {missing['volume']} elements: the shape is not closed or not complete")
     if missing["area"]:
-        notes.append(f"no area for {missing['area']} elements: not flat or made of parts, and the file gives no "
-                     "thickness that fits")
+        notes.append(f"no area for {missing['area']} elements: not closed, not flat, or in parts, and the file gives "
+                     "no size that fits")
     if missing["length"]:
-        notes.append(f"no length for {missing['length']} elements: bent, of several parts, or too short to tell")
+        notes.append(f"no length for {missing['length']} elements: not closed, bent, with holes, in parts, or too "
+                     "short to tell")
     twice = sum(n for n in collections.Counter(r["GlobalId"] for r in rows).values() if n > 1)
     if twice:
         notes.append(f"{twice} elements share their GlobalId with another one, which IFC forbids; all are counted")
@@ -560,7 +594,8 @@ def load(path):
                 raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
     ifcopenshell.get_log()  # reading the log empties it
     model = ifcopenshell.open(path)
-    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
     if lost:
         raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     return model

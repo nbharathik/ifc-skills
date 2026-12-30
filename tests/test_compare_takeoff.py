@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from common import (
     LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, command, cut_cabinets, drawn, faces, house_file,
-    make_odd, named, prism, program, quiet, rectangle, save,
+    make_odd, named, old_services, prism, program, quiet, rectangle, save,
 )
 
 import ifcopenshell
@@ -206,6 +206,39 @@ def test_compare_without_shapes_sees_what_was_turned():
     assert (report["changed"], report["changes_by_kind"]) == (1, {"orientation": 1})
 
 
+@pytest.mark.parametrize("schema, unit", [("IFC2X3", "m"), ("IFC4", "mm"), ("IFC4X3", "mm")])
+def test_compare_tells_a_turn_from_a_move_and_from_another_shape(schema, unit):
+    """A square column that is turned weighs the same in every direction, and only the space it takes up differs. The
+    openings of a wall turn with it. A groove is drawn as part of its wall, so nothing else says that it moved."""
+    b = bench(schema, unit)
+    sizes = {"turned": (0.15, 0.15), "turned and moved": (0.15, 0.15), "slim": (0.02, 0.03)}
+    column, both, batten = (drawn(b, "IfcColumn", name, rectangle(-x, -y, x, y), at=models.matrix(at))
+                            for at, (name, (x, y)) in enumerate(sizes.items()))
+    beam = drawn(b, "IfcBeam", "2 mm longer", rectangle(0, 0, 0.1, 0.2), height=20.0, at=models.matrix(3))
+    groove = lambda x: [(0, 0), (5, 0), (5, 0.3), (x + 1, 0.3), (x + 1, 0.2), (x, 0.2), (x, 0.3), (0, 0.3)]
+    grooved = drawn(b, "IfcWall", "groove elsewhere", groove(1), at=models.matrix(0, 5))
+    walls = [drawn(b, "IfcWall", name, rectangle(0, 0, 5, 0.3), at=models.matrix(0, y))
+             for name, y in (("wall with a door", 10), ("windows apart", 15))]
+    door, *windows = (b.opening(wall, models.matrix(x, y, 0.5), 0.8, 0.5, 2.0)
+                      for wall, x, y in zip(walls[:1] + walls[1:] * 2, (1, 1, 3.2), (9.9, 14.9, 14.9)))
+    b.done()
+    old = save(b.m, "straight.ifc")
+    for element, at in ((column, models.matrix(0, 0, 0, 45)), (both, models.matrix(1, 1, 0, 45)),
+                        (batten, models.matrix(2, 0, 0, 90)), (walls[0], models.matrix(0, 10, 0, 20)),
+                        (door, models.matrix(0, 10, 0, 20) @ models.matrix(1, -0.1, 0.5)),
+                        (windows[0], models.matrix(0.5, 14.9, 0.5)), (windows[1], models.matrix(3.7, 14.9, 0.5))):
+        api.geometry.edit_object_placement(b.m, product=element, matrix=at)
+    b.m.by_id(beam.id()).Representation.Representations[0].Items[0].Depth += 0.002 * b.k
+    points = grooved.Representation.Representations[0].Items[0].SweptArea.OuterCurve.Points
+    for point, corner in zip(points, groove(2)):
+        point.Coordinates = [float(v * b.k) for v in corner]
+    report = compare(old, save(b.m, "turned.ifc"))
+    assert {i["name"]: [c["what"] for c in i["changes"]] for i in report["changed_items"]} == {
+        "turned": ["orientation"], "turned and moved": ["position", "orientation"], "slim": ["orientation"],
+        "2 mm longer": ["shape"], "groove elsewhere": ["shape"], "wall with a door": ["position", "orientation"],
+        "windows apart": ["opening"]}
+
+
 def test_compare_matches_elements_that_are_there_twice():
     """In the same place, with the same name and with new GlobalIds."""
     b = bench()
@@ -271,8 +304,11 @@ def test_a_shifted_model_is_one_warning(shift):
         matrix=np.array([[1, 0, 0, shift], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]),
         should_transform_children=True,
     )
-    warnings = compare(path, save(model, "shifted.ifc"))["warnings"]
-    assert any(f"shifted by [{shift}, 0.0, 0.0] m" in w for w in warnings), warnings
+    shifted = f"The whole model was shifted by [{shift}, 0.0, 0.0] m; this is one change, not many."
+    assert compare(path, save(model, "shifted.ifc"))["warnings"] == [shifted]
+    move(model, named(model, "Column C1"), 2000)  # an element that moved on its own must not drown in this
+    assert compare(path, save(model, "shifted-and-more.ifc"))["warnings"] == [
+        shifted, f"1 elements did not move with the whole model: {named(model, 'Column C1').GlobalId}"]
 
 
 def test_moved_rooms_are_no_shifted_model():
@@ -561,7 +597,8 @@ def test_takeoff_of_columns_slabs_and_round_ducts():
 
 @pytest.mark.parametrize("schema, unit", [("IFC2X3", "mm"), ("IFC4", "m"), ("IFC4X3", "mm")])
 def test_takeoff_measures_the_length_of_straight_pieces(schema, unit):
-    """A duct that is wider than long is drawn as a box like any other. Only its two connections tell the length."""
+    """A duct that is wider than long is drawn as a box like any other. Its two connections tell the length. So does a
+    profile with a name, unless the piece is long and slender: a public file has beams that are drawn on their side."""
     b = bench(schema, unit)
     steel = [(0, 0), (0.2, 0), (0.2, 0.02), (0.11, 0.02), (0.11, 0.28), (0.2, 0.28),
              (0.2, 0.3), (0, 0.3), (0, 0.28), (0.09, 0.28), (0.09, 0.02), (0, 0.02)]
@@ -569,6 +606,12 @@ def test_takeoff_measures_the_length_of_straight_pieces(schema, unit):
     drawn(b, "IfcBeam", "steel 6.0", steel, height=6.0, at=askew)
     drawn(b, "IfcMember", "square 0.5", rectangle(0, 0, 0.1, 0.1), height=0.5)
     drawn(b, "IfcMember", "bent", CORNER, height=0.2)
+    for name, x, y, depth in (("plate 3.0", 0.8, 0.2, 3.0), ("short piece of it", 0.8, 0.2, 0.3),
+                              ("on its side 5.35", 0.5, 5.35, 0.25)):
+        column = drawn(b, "IfcColumn", name, rectangle(0, 0, x, y), height=depth)
+        solid = column.Representation.Representations[0].Items[0]
+        middle = b.m.create_entity("IfcAxis2Placement2D", b.m.create_entity("IfcCartesianPoint", (0.0, 0.0)))
+        solid.SweptArea = b.m.create_entity("IfcRectangleProfileDef", "AREA", None, middle, x * b.k, y * b.k)
     pipe = "IfcFlowSegment" if schema == "IFC2X3" else "IfcDuctSegment"
     for name, connections in (("wide 0.4", ((0, 0.25, 0.2), (0.4, 0.25, 0.2))), ("wide, too short to tell", ())):
         duct = drawn(b, pipe, name, rectangle(0, 0, 0.4, 0.5), height=0.3)
@@ -577,16 +620,27 @@ def test_takeoff_measures_the_length_of_straight_pieces(schema, unit):
             api.geometry.edit_object_placement(b.m, product=port, matrix=models.matrix(*place))
     b.done()
     path = save(b.m, "long.ifc")
-    for cls, notes in (("IfcBeam", 0), ("IfcMember", 1), ("IfcFlowSegment", 1)):
+    for cls, notes in (("IfcBeam", 0), ("IfcMember", 1), ("IfcColumn", 1), ("IfcFlowSegment", 1)):
         rows, report = takeoff(path, cls)
         assert {r["name"]: r.get("measured Length") for r in rows} == {
-            r["name"]: float(r["name"].split()[1]) if r["name"][-1].isdigit() else None for r in rows}
+            r["name"]: float(r["name"].split()[-1]) if r["name"][-1].isdigit() else None for r in rows}
         assert sum(note.startswith("no length for 1 elements") for note in report["notes"]) == notes
+
+
+def test_takeoff_finds_pipes_in_ifc2x3_by_the_class_of_their_type():
+    path = old_services()
+    rows, report = takeoff(path, "IfcPipeSegment")
+    assert [(r["name"], r["measured Length"]) for r in rows] == [("pipe segment", 2.0)]
+    assert "IFC2X3 has no class IfcPipeSegment, so these are the elements with an IfcPipeSegmentType" in report["notes"]
+    rows, report = takeoff(path, "IfcFlowSegment")
+    assert len(rows) == 4 and not [note for note in report["notes"] if "has no class" in note]
+    with pytest.raises(SystemExit, match="IFC2X3 has no class IfcDuctSilencer, and no element has an IfcDuctSil"):
+        takeoff(path, "IfcDuctSilencer")
 
 
 @pytest.mark.parametrize("schema, unit", [("IFC2X3", "m"), ("IFC4", "mm"), ("IFC4X3", "mm")])
 def test_takeoff_measures_the_opening_of_doors_and_windows(schema, unit):
-    """The frame can cover the wall around it. In public Revit files the stored Area is up to 1.6 times the opening."""
+    """The frame can cover the wall around it. In public Revit files the stored Area can be twice the opening."""
     b = bench(schema, unit)
     wall = drawn(b, "IfcWall", "Wall", rectangle(0, 0, 9, 0.3), at=models.matrix(2, 2, 0, 40))
     roof = drawn(b, "IfcSlab", "Roof", rectangle(0, 0, 9, 9), height=0.3, at=models.matrix(0, 0, 6))
@@ -598,6 +652,9 @@ def test_takeoff_measures_the_opening_of_doors_and_windows(schema, unit):
     shared = b.box(b.make("IfcWindow", "one of two in an opening", b.storey, at(4, 0.1, 1)), 1.0, 0.05, 1.2)
     b.opening(wall, at(4, -0.1, 1), 2.0, 0.5, 1.2, shared)
     b.box(b.make("IfcWindow", "without an opening", b.storey, at(4, 3)), 1.0, 0.05, 1.4)
+    for name, sizes in (("as deep as wide", (0.5, 0.4)), ("as deep as wide, no sizes", (None, None))):
+        deep = b.box(b.make("IfcWindow", name, b.storey, at(6, 3)), 0.5, 0.6, 0.4)
+        deep.OverallWidth, deep.OverallHeight = (size and size * b.k for size in sizes)
     for element, area in ((door, 3.3), (light, 1.5)):
         width, height = (1.0, 2.1) if element == door else (1.0, 1.5)
         b.qto(element, "Qto_DoorBaseQuantities", {"Width": width * b.k, "Height": height * b.k, "Area": area})
@@ -606,11 +663,13 @@ def test_takeoff_measures_the_opening_of_doors_and_windows(schema, unit):
     (row,), report = takeoff(path, "IfcDoor")
     assert row["measured Area"] == 2.1 and row["flags"] == "stored Area is larger than Width times Height"
     rows, report = takeoff(path, "IfcWindow")
-    assert {r["name"]: r["measured Area"] for r in rows} == {
-        "skylight": 1.5, "one of two in an opening": 1.2, "without an opening": 1.4}
+    assert {r["name"]: r.get("measured Area") for r in rows} == {
+        "skylight": 1.5, "one of two in an opening": 1.2, "without an opening": 1.4, "as deep as wide": 0.2,
+        "as deep as wide, no sizes": None}
     assert report["measured_area_method"] == {
-        "opening of the door or window": 1, "width times height of the shape, frame included": 2}
-    assert not report["flags"]
+        "opening of the door or window": 1, "width times height of the shape, frame included": 2,
+        "OverallWidth times OverallHeight, because the shape is about as deep as wide": 1}
+    assert not report["flags"] and report["notes"][-1].startswith("no area for 1 elements")
 
 
 def test_takeoff_groups():
@@ -671,6 +730,27 @@ def test_takeoff_measures_a_roof_by_its_parts():
     assert report["notes"][0] == (
         "2 assemblies without a shape are left out because their parts are counted: 2 IfcSlab, 1 IfcMember")
     assert takeoff(path, "IfcElement")[1]["totals"] == report["totals"], "nothing is counted twice"
+
+
+def test_takeoff_takes_from_the_whole_what_its_parts_do_not_say():
+    """The type and the fire rating stand at the wall. It has an axis, and its layers have the shapes."""
+    b = bench()
+    whole = b.make("IfcWall", "Wall", b.storey, models.matrix())
+    axis = b.m.create_entity("IfcPolyline", [b.m.create_entity("IfcCartesianPoint", (x, 0.0)) for x in (0.0, 5000.0)])
+    b.shape(whole, b.m.create_entity("IfcShapeRepresentation", b.body, "Axis", "Curve2D", [axis]))
+    api.type.assign_type(b.m, related_objects=[whole], relating_type=b.make("IfcWallType", "W1"))
+    layers = [drawn(b, "IfcBuildingElementPart", f"Layer {n}", rectangle(0, n / 10, 5, n / 10 + 0.1)) for n in (0, 1)]
+    api.aggregate.assign_object(b.m, products=layers, relating_object=whole)
+    for element, name in ((whole, "FireRating"), (layers[0], "Finish"), (b.storey, "Finish")):
+        b.pset(element, "Data", {name: element.Name})
+    b.done()
+    path = save(b.m, "layers.ifc")
+    groups = lambda by: {g[by]: g["count"] for g in takeoff(path, "IfcWall", by)[1]["groups"]}
+    assert groups("type") == {"W1": 2} and groups("Data.FireRating") == {"Wall": 2}
+    assert groups("Data.Finish") == {"Layer 0": 1, "no value": 1}, "nobody asked for the storey"
+    report = takeoff(path, "IfcWall")[1]
+    assert report["totals"]["measured Volume"] == {"total": 3.0, "from": 2}
+    assert report["notes"][-1].startswith("no area for 2 elements"), "a layer has no main face"
 
 
 def test_takeoff_puts_rooms_and_their_furniture_on_a_storey():
@@ -754,6 +834,20 @@ def test_takeoff_flags_impossible_numbers():
     assert report["totals"]["stored GrossSurfaceArea"]["flagged"] == 1
 
 
+def test_takeoff_accepts_the_gross_numbers_of_a_wall_with_a_gate():
+    """The gate takes four fifths of the wall. Ten times the gross numbers are still too much."""
+    b = bench()
+    for times in (1, 10):
+        wall = drawn(b, "IfcWall", f"times {times}", rectangle(0, 0, 5, 0.2), at=models.matrix(0, times))
+        b.opening(wall, models.matrix(0.25, times - 0.1, 0), 4.5, 0.5, 2.6)
+        b.qto(wall, "Qto_WallBaseQuantities", {"GrossSideArea": 15.0 * times, "GrossVolume": 3.0 * times})
+    b.done()
+    rows, _ = takeoff(save(b.m, "gate.ifc"), "IfcWall")
+    assert [r["measured Area"] for r in rows] == [pytest.approx(3.3)] * 2
+    assert [r["flags"] for r in rows] == [
+        "", "stored GrossVolume is over 3 times the shape; stored GrossSideArea is over 3 times the shape"]
+
+
 def test_takeoff_is_exact_enough_for_bolts():
     """Three of them hold 0.0006 m3. Rounded to litres, the steel would be two thirds too heavy."""
     b = bench()
@@ -779,7 +873,7 @@ def test_takeoff_does_not_count_parts_twice():
     api.aggregate.assign_object(b.m, products=[between], relating_object=whole)
     layer = b.wall("Part of a part", None, models.matrix(), 5.0, 0.1)
     api.aggregate.assign_object(b.m, products=[layer], relating_object=between)
-    numbers = b.make("IfcWall", "Only numbers", storey, models.matrix(0, 9, 0))  # it counts, with the volume of the part
+    numbers = b.make("IfcWall", "Only numbers", storey, models.matrix(0, 9, 0))  # it counts, with its part's volume
     b.qto(numbers, "Qto_WallBaseQuantities", {"NetVolume": 1.08})
     shape = b.wall("Its shape", None, models.matrix(0, 9, 0), 4.0, 0.1)
     api.aggregate.assign_object(b.m, products=[shape], relating_object=numbers)
@@ -800,6 +894,7 @@ ODD_SHAPES = {  # name: (plans of its solids, height, thickness of the material 
     "layers with a cavity": ([rectangle(0, y, 5, y + 0.1) for y in (0, 0.2)], 3.0, 0.3, 15.0),
     "layers that end apart": ([rectangle(0, 0, 5, 0.1), rectangle(0.5, 0.1, 5, 0.2)], 3.0, 0.2, 14.25),
     "insulation on half of it": ([rectangle(0, 0, 5, 0.2), rectangle(0, 0.2, 2.5, 0.3)], 3.0, 0.3, 15.0),
+    "and as thick as the wall": ([rectangle(0, 0, 5, 0.1), rectangle(0, 0.1, 2.5, 0.2)], 3.0, 0.2, 15.0),
     "one solid written twice": ([rectangle(0, 0, 5, 0.2)] * 2, 3.0, 0.2, 15.0),
     "a recess": ([RECESS], 3.0, 0.3, 15.0),
     "lower than it is thick": ([rectangle(0, 0, 5, 0.8)], 0.5, 0.8, 2.5),
@@ -825,7 +920,7 @@ def test_takeoff_areas_of_odd_walls(schema, unit):
     }
     assert not report["flags"] and len(report["notes"]) == 2
     assert report["measured_area_method"] == {
-        "main face of the shape": 9, "volume / material layers, because the shape is not flat": 2,
+        "main face of the shape": 10, "volume / material layers, because the shape is not flat": 2,
     }
 
 
@@ -969,7 +1064,7 @@ def test_takeoff_counts_no_volume_for_open_shapes():
     b.done()
     rows, report = takeoff(save(b.m, "open.ifc"), "IfcBuildingElementProxy")
     assert {r["name"]: r.get("measured Volume") for r in rows} == {"solid": 1.0, "tube": None, "terrain": None}
-    assert report["notes"][-1] == "2 shapes are not closed or not complete, so no volume is counted for them"
+    assert report["notes"][-1] == "no volume for 2 elements: the shape is not closed or not complete"
 
 
 def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
@@ -993,7 +1088,7 @@ def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
 
     monkeypatch.setattr(helper, "shapes", lose_the_last_part)
     rows, report = takeoff(path, "IfcFurniture")
-    assert "measured Volume" not in rows[0] and "1 shapes are not closed or not complete" in report["notes"][-1]
+    assert "measured Volume" not in rows[0] and report["notes"][-1].startswith("no volume for 1 elements")
 
 
 def test_takeoff_counts_elements_that_share_a_globalid():

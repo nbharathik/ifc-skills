@@ -138,7 +138,7 @@ def test_other_helpers_are_the_same_everywhere():
     measures what two shapes have in common, with the help of the others."""
     copies = dict(load=7, results=5, storey_of=2, wholes=2)
     copies |= dict.fromkeys(
-        ("LINES", "Mesh", "turn", "world_shapes", "boxes", "meetings", "crossings", "widths", "shared"), 2)
+        ("LINES", "Mesh", "turn", "world_shapes", "boxes", "meetings", "crossings", "widths", "filled", "shared"), 2)
     found = collections.defaultdict(list)
     for path in PROGRAMS:
         source = path.read_text(encoding="utf-8")

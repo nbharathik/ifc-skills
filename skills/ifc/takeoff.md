@@ -12,17 +12,19 @@ python <skill folder>/scripts/takeoff.py model.ifc IfcWall --by type --out walls
 It reads the stored quantities and measures the shapes with their openings cut:
 the volume of everything, the area of walls, slabs, coverings, plates and roofs,
 the floor of rooms, the opening of doors and windows, and the length of pipes,
-ducts, beams, columns and members. It converts everything to metres, counts nothing
-twice, and flags stored numbers that cannot be right. `--by` takes `type`, `storey`,
-`material`, `name` or a property such as `Pset_WallCommon.FireRating`. The largest
-groups come first; if `groups_not_shown` is not 0, repeat with a larger `--limit`.
+ducts, beams, columns and members. It converts everything to metres, leaves out parts
+whose parent is already counted, and flags stored numbers that cannot be right. `--by`
+takes `type`, `storey`, `material`, `name` or a property such as
+`Pset_WallCommon.FireRating`. The largest groups come first; if `groups_not_shown` is not
+0, repeat with a larger `--limit`. In IFC2X3 only the type says what is a pipe and what a
+duct: ask for `IfcPipeSegment` all the same, the script looks at the type.
 
 **Read the report in this order:**
 
 1. `flags`. Exporters do write nonsense. In public Revit exports the stored
    `NetArea` of a slab is its whole surface, front, back and edges, so about twice
    the real area, and its `GrossVolume` 1,000 times the real volume. The `Area` of a
-   window is up to 1.6 times its width by its height. Never quote a total with
+   window can be twice its width by its height. Never quote a total with
    `flagged` next to it; use the measured one and say why.
 2. `from` next to every total. A total from 5 of 9 walls is not the wall area.
 3. Stored against measured. If they agree, quote the stored value and say it was
@@ -49,7 +51,8 @@ measuring the shapes gives 5,505 m²."
 - Walls, slabs and coverings overlap in meaning. Do not add classes together
   without saying so: a roof and its slabs, a curtain wall and its panels, or a
   wall and its cladding would be counted twice. The same goes for elements that
-  appear in two discipline models.
+  appear in two discipline models. The other way round, `IfcWall` does not contain
+  `IfcCurtainWall`: for the walls of a building, give both numbers.
 - Material volumes come from layers: area times `LayerThickness`. An element with
   one material name and no layers cannot be split.
 - Rooms: use `Qto_SpaceBaseQuantities.NetFloorArea`, or the measured area if it is

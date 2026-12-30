@@ -417,32 +417,41 @@ def in_numbers(shape):
     }
 
 
-def shape_change(a, b):
+def shape_changes(a, b, cut=None):
+    """What is different about a shape. Another opening is reason enough for it to weigh more on one side."""
     if a is None and b is None:
-        return None
+        return []
     if a is None or b is None:
-        return "shape", "none" if a is None else "present", "none" if b is None else "present"
-    size = np.sqrt(a.area)
-    if abs(a.area - b.area) > TOLERANCE * size or abs(a.volume - b.volume) > TOLERANCE * a.area:
-        return "shape", in_numbers(a), in_numbers(b)
-    apart, spread = np.abs(a.centre - b.centre).max(), np.abs(a.spread - b.spread).max()
+        return [("shape", "none" if a is None else "present", "none" if b is None else "present")]
+    size, apart = np.sqrt(a.area), np.abs(a.centre - b.centre).max()
+    turned = np.abs(a.spread - b.spread).max() > TOLERANCE * size
+    bent = np.abs(np.linalg.eigvalsh(a.spread) - np.linalg.eigvalsh(b.spread)).max() > TOLERANCE * size
+    wide = np.abs(a.box - a.centre - b.box + b.centre).max() > TOLERANCE  # all there is to see on a square column
+    larger = abs(a.area - b.area) > TOLERANCE * size or abs(a.volume - b.volume) > TOLERANCE * a.area
+    if larger or not cut and (turned and bent or wide and abs(a.area - b.area) > 1e-4 * a.area):
+        return [("shape", in_numbers(a), in_numbers(b))]
+    found = []
     if apart > TOLERANCE and np.abs(a.box - b.box).max() > TOLERANCE:
-        return "position", [round(float(v), 4) for v in a.centre], [round(float(v), 4) for v in b.centre]
-    if apart > TOLERANCE or spread > TOLERANCE * size:
-        return "orientation", "as drawn before", "turned or mirrored in place"
-    return None
+        found.append(("position", *([round(float(v), 4) for v in s.centre] for s in (a, b))))
+    if not cut and (turned or wide or apart > TOLERANCE and not found):
+        found.append(("orientation", "as drawn before", "turned or mirrored"))
+    return found
 
 
-def opening_change(x, y, before, after):
+def opening_change(x, y, before, after, placed, places):
     """The openings that only one of the files has, if they leave a mark on the shape: some exporters make them deeper,
-    or draw the hole at once. Openings that stay in place or move with their element are the same."""
-    if not x or not y or (abs(x.area - y.area) < 1e-7 and np.abs(x.centre - y.centre).max() < 1e-7):
+    or draw the hole at once. Openings that stay where they are, or move or turn with their element, are the same."""
+    if not x or not y or (abs(x.area - y.area) < 1e-7 and np.abs(x.centre - y.centre).max() < 1e-7
+                          and np.abs(x.spread - y.spread).max() < 1e-7):
         return None
-    found = None
-    for by in (0, y.box[0] - x.box[0]):
-        moved = [s._replace(centre=s.centre + by, box=s.box + by) for s in before]
-        gone = [in_numbers(s) for s, m in zip(before, moved) if all(shape_change(m, other) for other in after)]
-        fresh = [in_numbers(s) for s in after if all(shape_change(m, s) for m in moved)]
+    shift, found = np.eye(4), None
+    shift[:3, 3] = y.box[0] - x.box[0]
+    for by in (np.eye(4), shift, *([] if placed is None or places is None else [places @ np.linalg.inv(placed)])):
+        turn = by[:3, :3]
+        moved = [s._replace(centre=turn @ s.centre + by[:3, 3], spread=turn @ s.spread @ turn.T) for s in before]
+        same_hole = lambda m, s: not shape_changes(m._replace(box=s.box), s)
+        gone = [in_numbers(s) for s, m in zip(before, moved) if not any(same_hole(m, other) for other in after)]
+        fresh = [in_numbers(s) for s in after if not any(same_hole(m, s) for m in moved)]
         if not gone and not fresh:
             return None
         found = found or ("opening", gone, fresh)
@@ -500,29 +509,26 @@ def compare(old_path, new_path, geometry=True):
         if not a.is_a("IfcTypeObject"):
             tell_once(old, new, a, b, before, after, partner)
         found = [(k, before.get(k), after.get(k)) for k in {**before, **after} if not same(before.get(k), after.get(k))]
-        drawn = []
         x, y = old.shapes.get(a.id()), new.shapes.get(b.id())
-        moved, cut = shape_change(x, y), opening_change(x, y, old.openings(a), new.openings(b))
-        if (moved or cut) and same_units and drawn_alike(a, b):
-            moved = cut = None
-        if moved and not (cut and moved[0] == "orientation"):
-            drawn.append(moved)
-            was, now = (drawn_as(a), drawn_as(b)) if moved[0] == "shape" and x and y else (None, None)
-            if was and now and not was & now:
-                moved[1]["drawn_as"], moved[2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
-                redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
+        p, q = (None, None) if a.is_a("IfcTypeObject") else (old.placement(a), new.placement(b))
+        cut = opening_change(x, y, old.openings(a), new.openings(b), p, q)
+        drawn = shape_changes(x, y, cut)
+        if (drawn or cut) and same_units and drawn_alike(a, b):
+            drawn, cut = [], None
+        reshaped = bool(drawn) and drawn[0][0] == "shape"
+        if reshaped and x and y and (was := drawn_as(a)) and (now := drawn_as(b)) and not was & now:
+            drawn[0][1]["drawn_as"], drawn[0][2]["drawn_as"] = names = [" + ".join(sorted(k)) for k in (was, now)]
+            redrawn[" to ".join(names)] += np.abs(x.box - y.box).max() <= TOLERANCE
         if cut:
             drawn.append(cut)
-        if x and y:
-            moves.append(y.centre - x.centre)
-        if not x and not y and not a.is_a("IfcTypeObject"):  # without a shape, only the placement tells
-            p, q = old.placement(a), new.placement(b)
-            if p is not None and q is not None:
-                moves.append(q[:3, 3] - p[:3, 3])
-                if np.abs(moves[-1]).max() > TOLERANCE:
-                    drawn.append(("position", *([round(float(v), 4) for v in m[:3, 3]] for m in (p, q))))
-                elif np.abs(p - q).max() > TOLERANCE:
-                    drawn.append(("orientation", "as placed before", "turned in place"))
+        if x and y and not reshaped:
+            moves.append((y.centre - x.centre, b))
+        if not x and not y and p is not None and q is not None:  # without a shape, only the placement tells
+            moves.append((q[:3, 3] - p[:3, 3], b))
+            if np.abs(moves[-1][0]).max() > TOLERANCE:
+                drawn.append(("position", *([round(float(v), 4) for v in m[:3, 3]] for m in (p, q))))
+            if np.abs(p[:3, :3] - q[:3, :3]).max() > TOLERANCE:
+                drawn.append(("orientation", "as placed before", "turned"))
         if found := drawn + found:
             entry = {"GlobalId": b.GlobalId, "class": b.is_a(), "name": b.Name}
             if a.GlobalId != b.GlobalId:
@@ -541,9 +547,14 @@ def compare(old_path, new_path, geometry=True):
                         "counts as real changes.")
     elif elements and sum(a.GlobalId != b.GlobalId for a, b in elements) > 0.5 * len(elements):
         warnings.append("The exporter did not keep GlobalIds. Most elements were matched another way; see matched_by.")
-    shift = np.median(moves, 0) if moves else np.zeros(3)
-    if abs(shift).max() > TOLERANCE and (abs(moves - shift).max(1) <= TOLERANCE).mean() > 0.8:
+    by = np.array([vector for vector, _ in moves]).reshape(-1, 3)
+    shift = np.median(by, 0) if moves else np.zeros(3)
+    along = abs(by - shift).max(1) <= TOLERANCE
+    if abs(shift).max() > TOLERANCE and along.mean() > 0.8:
         warnings.append(f"The whole model was shifted by {shift.round(3).tolist()} m; this is one change, not many.")
+        others = [b.GlobalId for (_, b), with_it in zip(moves, along) if b.is_a("IfcElement") and not with_it]
+        if others:
+            warnings.append(f"{len(others)} elements did not move with the whole model: {', '.join(others[:5])}")
     if sum(redrawn.values()):
         shapes = sum(c["what"] == "shape" for i in changes for c in i["changes"])
         warnings.append(f"{sum(redrawn.values())} of {shapes} changed shapes still fill the same box but are drawn in "
@@ -626,7 +637,8 @@ def load(path):
                 raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
     ifcopenshell.get_log()  # reading the log empties it
     model = ifcopenshell.open(path)
-    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
     if lost:
         raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     return model

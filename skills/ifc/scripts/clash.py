@@ -7,7 +7,7 @@ The groups are queries in the selector syntax of IfcOpenShell. To check a model 
 name the same file twice. Openings are cut first, so a duct through an opening is no clash.
 
   clash      the two share space that is thicker than the tolerance (in metres), or than nine tenths of
-             the thinner one. `depth_m` is about its shortest side, and x, y, z a point in it.
+             the thinner one. `depth_m` is about how deep they go into each other, x, y, z a point in it.
   too close  no clash, but less than --clearance between them
   unclear    a surface is not closed, so nobody can say what lies inside it
 
@@ -21,6 +21,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 
 import numpy as np
 
@@ -38,7 +39,7 @@ COLUMNS = (
     "result", "shared_m3", "depth_m", "distance_m", "x", "y", "z",
     "a", "a_class", "a_name", "a_storey", "b", "b_class", "b_name", "b_storey",
 )
-LINES = np.arange(5000)[:, None] * (0.7548776662, 0.5698402910) % 1  # the first n of them fill a square evenly
+LINES = np.arange(5000)[:, None] * (0.7548776662, 0.5698402910) % 1  # points that fill a square evenly
 
 
 def body(element):
@@ -157,7 +158,7 @@ def meetings(group, others):
     """Pairs of shapes whose boxes meet."""
     low, high = boxes(others)
     for i, s in enumerate(group):
-        for j in np.nonzero((np.minimum(s.high, high) - np.maximum(s.low, low)).min(1) > 0)[0]:
+        for j in np.nonzero((np.minimum(s.high, high) - np.maximum(s.low, low)).min(1) >= 0)[0]:
             if group is not others or j > i:
                 yield s, others[j]
 
@@ -165,37 +166,51 @@ def meetings(group, others):
 def crossings(triangles, points):
     """Where upright lines at these points go through the faces: which line, how high, and 1 or -1 for in or out.
     Lines that go in and never out are left out. If they are many, the surface is open, says the last value."""
-    near = (triangles[:, :, :2].max(1) >= points.min(0)) & (triangles[:, :, :2].min(1) <= points.max(0))
-    triangles, found = triangles[near.all(1)], []
-    for part in np.array_split(triangles, len(triangles) // 200 + 1):
-        to = part[None, :, :, :2] - points[:, None, None]  # from every line to every corner, in plan
-        b, c = np.roll(to, -1, 2), np.roll(to, -2, 2)
+    low, high = triangles[:, :, :2].min(1), triangles[:, :, :2].max(1)
+    by_x, found = np.argsort(points[:, 0]), []  # so that each face only has to look at the lines beside it
+    first, last = (np.searchsorted(points[by_x, 0], side[:, 0]) for side in (low, high))
+    for part in np.array_split(np.arange(len(triangles)), (last - first).sum() // 1_000_000 + 1):
+        count = (last - first)[part]
+        face = np.repeat(part, count)
+        line = by_x[np.arange(len(face)) + np.repeat(first[part] + count - np.cumsum(count), count)]
+        near = (low[face, 1] < points[line, 1]) & (points[line, 1] < high[face, 1])
+        face, line = face[near], line[near]
+        to = triangles[face, :, :2] - points[line, None]  # from the line to the corners, in plan
+        b, c = np.roll(to, -1, 1), np.roll(to, -2, 1)
         weights = b[..., 0] * c[..., 1] - b[..., 1] * c[..., 0]
-        area = weights.sum(2)
-        line, face = np.nonzero((abs(area) > 1e-12) & ((weights > 0).all(2) | (weights < 0).all(2)))
-        weights, area = weights[line, face], area[line, face]
-        found.append((line, (weights * part[face, :, 2]).sum(1) / area, np.sign(area)))
+        area = weights.sum(1)
+        through = (abs(area) > 1e-12) & ((weights > 0).all(1) | (weights < 0).all(1))
+        heights = (weights[through] * triangles[face[through], :, 2]).sum(1) / area[through]
+        found.append((line[through], heights, np.sign(area[through])))
     line, height, way = (np.concatenate(values) for values in zip(*found))
     closed = np.bincount(line, way, len(points)) == 0
     is_open = np.count_nonzero(~closed) > 0.1 * len(np.unique(line))
     return line[closed[line]], height[closed[line]], way[closed[line]], is_open
 
 
-def widths(a, b, angle, points):
+def widths(a, b, points):
     """How wide the space that two shapes share is around each of these points: first along x, then along y."""
     for order in ([1, 2, 0], [2, 0, 1]):
         at, low, high = points[:, order], np.full(len(points), -np.inf), np.full(len(points), np.inf)
-        for s in (a, b):
-            line, z, *_ = crossings(s.turned(angle)[:, :, order], at[:, :2])
+        for triangles in (a, b):
+            line, z, *_ = crossings(triangles[:, :, order], at[:, :2])
             away = z - at[line, 2]
             np.maximum.at(low, line[away < 0], away[away < 0])
             np.minimum.at(high, line[away > 0], away[away > 0])
         yield high - low
 
 
+def filled(triangles):
+    """How much of the box around a shape you see filled when you look along x, y and z: 1 for a block, 0 for the open
+    end of a duct drawn without its ends, and little for a sheet seen from its edge."""
+    a, b, c = np.moveaxis(triangles, 1, 0)
+    x, y, z = np.ptp(triangles, axis=(0, 1))
+    return np.minimum(abs(np.cross(b - a, c - a)).sum(0) / 4 / np.maximum((y * z, z * x, x * y), 1e-9), 1)
+
+
 def shared(a, b, tolerance=0.01):
-    """The space that two shapes share, if they do more than touch: cubic metres, its sides along one of the two, and a
-    point in it. The volume is None if an open surface hides the answer.
+    """The space that two shapes share, if they do more than touch: cubic metres, how deep they go into each other, and
+    a point in it. The volume is None if an open surface hides the answer.
 
     The space must be thicker than the tolerance, or nearly as thick as the thinner of the two: a pipe of 6 mm goes
     through a wall, but can never be 10 mm deep in it."""
@@ -205,37 +220,39 @@ def shared(a, b, tolerance=0.01):
     for angle in {round(a.angle, 4), round(b.angle, 4)}:
         (low_a, high_a), (low_b, high_b) = a.box(angle), b.box(angle)
         low, high = np.maximum(low_a, low_b), np.minimum(high_a, high_b)
-        if (high - low).min() <= touch:
+        if (high - low).min() < touch:
             return 0.0, None, None
-        views.append((np.prod(high - low), angle, low[:2], (high - low)[:2]))
+        views.append((np.prod(high - low), angle, low, high - low))
     _, angle, low, sides = min(views, key=lambda view: view[0])  # where the box that both have in common is smallest
-    # One line for every 10 cm, and so many that some 40 hit the four sides of a duct of thin sheet. If few hit, all.
-    enough = max(500, np.prod(sides) / 0.1**2, 10 * sides.max() / max(min(a.thickness, b.thickness), 1e-4))
-    for lines in LINES[: int(enough)], LINES:
-        points = low + sides * lines
-        (line_a, z_a, way_a, open_a), (line_b, z_b, way_b, open_b) = (
-            crossings(s.turned(angle), points) for s in (a, b))
-        line, z = np.append(line_a, line_b), np.append(z_a, z_b)
-        order = np.lexsort((z, line))
-        in_a, in_b = (np.cumsum(way[order]) != 0 for way in (np.append(way_a, 0 * way_b), np.append(0 * way_a, way_b)))
-        lengths = np.diff(z[order], append=0) * (in_a & in_b)
-        nothing = None if open_a or open_b else 0.0, None, None
-        if lengths.max(initial=0) <= thin:
-            return nothing
-        where, foot, lengths = (values[lengths > 1e-6] for values in (points[line[order]], z[order], lengths))
-        hits = len(np.unique(where[:, 0]))
-        if hits > 50:
-            break
+    a, b = a.turned(angle), b.turned(angle)
+    # Lines through this box, along the axis on which they hit most: upright ones would pass by the thin legs of a frame
+    # that stands in a large slab, and also run through a duct without ends.
+    order = np.roll(range(3), 2 - np.argmax(np.maximum(sides, 1e-4) * np.minimum(filled(a), filled(b))))
+    a, b, low, sides = a[:, :, order], b[:, :, order], low[order], sides[order]
+    points = low[:2] + sides[:2] * LINES
+    (line_a, z_a, way_a, open_a), (line_b, z_b, way_b, open_b) = (crossings(shape, points) for shape in (a, b))
+    line, z = np.append(line_a, line_b), np.append(z_a, z_b)
+    by_line = np.lexsort((z, line))
+    in_a, in_b = (np.cumsum(way[by_line]) != 0 for way in (np.append(way_a, 0 * way_b), np.append(0 * way_a, way_b)))
+    lengths = np.diff(z[by_line], append=0) * (in_a & in_b)
+    where, foot, lengths = (values[lengths > 1e-6] for values in (points[line[by_line]], z[by_line], lengths))
+    hits, nothing = len(np.unique(where[:, 0])), (None if open_a or open_b else 0.0, None, None)
+    if hits < 2 or lengths.max() <= thin:
+        return nothing
     # From the first to the last of n lines in a strip it is only (n - 1) / (n + 1) of its width.
-    spans = np.append(np.ptp(where, 0) * (hits + 1) / max(hits - 1, 1), (foot + lengths).max() - foot.min())
+    more = (hits + 1) / (hits - 1)
+    spans = np.append(np.ptp(where, 0) * more, (foot + lengths).max() - foot.min())
     if spans.min() <= touch:
         return nothing
     middles = np.c_[where, foot + lengths / 2]
     some = slice(None, None, len(middles) // 200 + 1)
-    if np.min([lengths[some], *widths(a, b, angle, middles[some])], axis=0).max() <= thin:
+    if np.min([lengths[some], *widths(a, b, middles[some])], axis=0).max() <= thin:
         return nothing  # only slivers, such as those around a duct that is 1 mm larger than its opening
-    point = middles[((middles - middles.mean(0)) ** 2).sum(1).argmin()] @ turn(angle).T
-    return float(lengths.sum() * np.prod(sides) / len(points)), spans, point
+    ends = np.r_[np.c_[where, foot], np.c_[where, foot + lengths]]
+    slope = np.linalg.eigh(np.cov(ends.T))[1]  # what lies in a pitched roof is as deep as it is across the roof
+    depth = min(spans.min(), np.ptp(ends @ slope, 0).min() * more)
+    point = middles[((middles - middles.mean(0)) ** 2).sum(1).argmin()]
+    return float(lengths.sum() * np.prod(sides[:2]) / len(points)), depth, turn(angle) @ point[np.argsort(order)]
 
 
 def storey_of(element):
@@ -259,7 +276,8 @@ def load(path):
                 raise SystemExit(f"{path} was cut off: it does not end with END-ISO-10303-21. Get a complete copy.")
     ifcopenshell.get_log()  # reading the log empties it
     model = ifcopenshell.open(path)
-    lost = [line for line in ifcopenshell.get_log().splitlines() if "not found" in line or "Overwriting" in line]
+    lost = [line for line in ifcopenshell.get_log().splitlines()
+            if "not found" in line or "Overwriting" in line or "Token '" in line]
     if lost:
         raise SystemExit(f"{path} has lines that IfcOpenShell cannot read, so elements may be missing: {lost[0][:200]}")
     return model
@@ -300,10 +318,10 @@ def closer_than(clearance, files, groups):
         yield by_guid[0][a], by_guid[1][b], found.distance
 
 
-def row(result, a, b, volume=None, sides=(), point=(), distance=None):
+def row(result, a, b, volume=None, depth=None, point=(), distance=None):
     line = dict.fromkeys(COLUMNS) | {"result": result}
     if volume:  # measured on single lines, so more than two digits would be a pretence
-        line |= {"shared_m3": float(f"{volume:.2g}"), "depth_m": float(f"{min(sides):.2g}")}
+        line |= {"shared_m3": float(f"{volume:.2g}"), "depth_m": float(f"{depth:.2g}")}
         line |= zip("xyz", np.round(point, 3).tolist())
     if distance is not None:
         line["distance_m"] = round(distance, 3)
@@ -311,6 +329,16 @@ def row(result, a, b, volume=None, sides=(), point=(), distance=None):
         line |= {side: element.GlobalId, f"{side}_class": element.is_a(), f"{side}_name": element.Name,
                  f"{side}_storey": getattr(storey_of(element), "Name", None)}
     return line
+
+
+def unknown(model, query):
+    """The classes in a query that the schema does not have. The selector passes over them without a word."""
+    schema = ifcopenshell.ifcopenshell_wrapper.schema_by_name(model.schema_identifier)
+    for name in re.findall(r"(?:^|[,+!])\s*(Ifc\w+)", re.sub(r'"[^"]*"', "", query)):
+        try:
+            schema.declaration_by_name(name)
+        except RuntimeError:
+            yield name
 
 
 def clash(path_a, query_a, path_b, query_b, tolerance=0.01, clearance=0.0):
@@ -322,8 +350,10 @@ def clash(path_a, query_a, path_b, query_b, tolerance=0.01, clearance=0.0):
         chosen = [e for e in selector.filter_elements(model, query)
                   if not e.is_a("IfcFeatureElement") or e.is_a() in query]  # openings only if they are asked for
         group = list(world_shapes(model, sorted(chosen, key=lambda e: e.id())).values())
+        wrong = [f"{model.schema} has no class {name}" for name in unknown(model, query)]
         if not group:
-            raise SystemExit(f"{path} has no element with a shape that fits {query!r}")
+            raise SystemExit("; ".join([f"{path} has no element with a shape that fits {query!r}", *wrong]))
+        report["notes"] += wrong
         low, high = boxes(group)
         groups.append(group)
         corners.append((low.min(0), high.max(0)))
@@ -338,8 +368,8 @@ def clash(path_a, query_a, path_b, query_b, tolerance=0.01, clearance=0.0):
     pair = lambda a, b: frozenset((a.element.id(), b.element.id())) if same else (a.element.id(), b.element.id())
     for a, b in meetings(*groups):
         if pair(a, b) not in found and not (same and a.element == b.element):
-            volume, sides, point = shared(a, b, tolerance)
-            found[pair(a, b)] = row("clash", a, b, volume, sides, point) if volume else (
+            volume, depth, point = shared(a, b, tolerance)
+            found[pair(a, b)] = row("clash", a, b, volume, depth, point) if volume else (
                 row("unclear", a, b) if volume is None else None)
     for a, b, distance in closer_than(clearance, files, groups) if clearance else ():
         found[pair(a, b)] = found.get(pair(a, b)) or row("too close", a, b, distance=distance)

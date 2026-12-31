@@ -14,7 +14,7 @@ selector syntax, and measures the space that two elements share.
 
 - **First check that both files share an origin.** The answer holds the extent of
   each group in metres. Two models that do not meet have no clashes, and that is not
-  good news. Look at both with `scripts/snapshot.py`, and see `georeferencing.md`.
+  good news. Look at both with `scripts/snapshot.py`, and see `measure/georeferencing.md`.
 - Different length units do not matter.
 - To check a model against itself, name the same file twice.
 - Openings are cut first, so a duct through a proper opening is no clash. What only
@@ -44,7 +44,7 @@ second does not see what lies completely inside something else.
 3. Give the tolerance, the classes checked and the number left out: "44 walls are
    pierced by ducts without an opening, checked with 1 cm tolerance; 6 door
    contacts ignored."
-4. Offer the result as BCF (`issues.md`), one issue per wall or per area. `x`, `y` and
+4. Offer the result as BCF (`check/issues.md`), one issue per wall or per area. `x`, `y` and
    `z` of a clash are a point for the camera.
 
 A clash is a question to the designers. The model does not know whether the

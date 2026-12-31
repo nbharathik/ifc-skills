@@ -1,20 +1,14 @@
----
-name: ifc-anonymise
-description: Use before an IFC model leaves the team, for example for publication, research, a support ticket, a tender or a training dataset, to find and remove names of people and companies, addresses, coordinates, project names, e-mail addresses and file paths, and to prove that they are gone. Also for "anonymize", "scrub", "strip personal data", "GDPR" or "DSGVO" requests about .ifc files.
-license: MIT
-metadata:
-  version: "0.2.0"
----
-
 # Anonymising IFC models
+
+Part of the `ifc` skill. Read this before a model leaves the team, for example for
+publication, research, a support ticket, a tender or a training dataset.
 
 **Be honest about the limit.** The shape itself can give a building away, and so can
 room names, a rare product or a logo. The program removes what can be found by field
 and by word, and lists what it is not sure about. It is not legal advice and no
 guarantee of anonymity; say that when the user asks about data protection law.
 
-Setup: Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. The script is
-`scripts/anonymise.py` in this folder. It never changes the original.
+Run `scripts/anonymise.py` from this skill's folder. It never changes the original.
 
 ## 1. Ask two things
 
@@ -26,7 +20,7 @@ Setup: Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. The script is
 ## 2. Scan
 
 ```text
-python <this folder>/scripts/anonymise.py scan model.ifc --out .ifc-skills/findings.json
+python <skill folder>/scripts/anonymise.py scan model.ifc --out .ifc-skills/findings.json
 ```
 
 Show the user a short summary: how many findings per group, with one or two
@@ -64,7 +58,7 @@ someone typed into Bemerkung or Comments. Look into those, and pass what has to 
 ## 3. Clean
 
 ```text
-python <this folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lindenhof=Building A" --property Client --new-ids
+python <skill folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lindenhof=Building A" --property Client --new-ids
 ```
 
 | option | effect |
@@ -95,7 +89,7 @@ a `--term`. `not_listed` in the report says what the program does not show you.
 - `you_decide` is computed again from the new file. Go through it once more.
 - `before` and `after` must match.
 
-Then run `compare.py` from the `ifc` skill on both files. Only names, location and
+Then run `scripts/compare.py` on both files. Only names, location and
 the texts you replaced may differ. With `--new-ids`, compare a copy that was cleaned
 without it: what has a new name and a new id counts as deleted and added.
 
@@ -108,7 +102,7 @@ without it: what has a new name and a new id counts as deleted and added.
   only way back to the old ids: ask the user whether to keep it, and where.
 - Linked files (textures, documents, other models) are not cleaned.
 - If the shapes sit at map coordinates, deleting the georeferencing does not hide
-  the place. Move the model to the origin first (`cleaning.md` in the `ifc` skill) and
+  the place. Move the model to the origin first (`change/cleaning.md`) and
   clean the result.
 
 ## Things that do not work

@@ -1,22 +1,14 @@
----
-name: ifc-ids
-description: Use to write, repair or review IDS files (buildingSMART Information Delivery Specification, .ids), also from requirements in plain words, a BIM execution plan, an employer's information requirement or a spreadsheet, and to prove that each rule can really pass and fail. To only run an existing IDS file against a model, the ifc skill is enough.
-license: MIT
-metadata:
-  version: "0.2.0"
----
-
 # Writing IDS files
+
+Part of the `ifc` skill. Read this before writing, repairing or reviewing an IDS file.
+To only run an existing one against a model, `SKILL.md` is enough.
 
 The danger in an IDS file is a rule that checks nothing: with one typo in the filter
 it applies to no element and reports a pass.
 
-This skill is part of ifc-skills and works together with the `ifc` skill in the
-folder next to it.
-
-**Setup.** Python 3.10+, IfcOpenShell and the IfcTester of the same version (without
-`.post1`), for example `python -m pip install "ifcopenshell==0.8.5" "ifctester==0.8.5"`. If
-they are missing, ask the user to install them and stop.
+**Setup.** You need the IfcTester of the same version as IfcOpenShell (without `.post1`),
+for example `python -m pip install "ifctester==0.8.5"`. If it is missing, ask the user to
+install it and stop.
 
 ## 1. From words to a table
 
@@ -106,10 +98,10 @@ that the exporter must write it, and prove the rule on a model that does.
 ## 4. Prove it
 
 Run every new or changed file against a real model, or against a small one made with
-the `ifc-create` skill:
+`change/creating.md`:
 
 ```text
-python <this folder>/scripts/prove_ids.py rules.ids model.ifc
+python <skill folder>/scripts/prove_ids.py rules.ids model.ifc
 ```
 
 It validates the XML, runs the rules, and then breaks the data behind each
@@ -162,4 +154,4 @@ sentence, and what was left out?
 
 Give the `.ids` file, the table from step 1 with the verdicts added, and the list of
 requirements that IDS cannot express. Failing elements can be passed on as BCF
-issues: see `issues.md` in the `ifc` skill, one issue per rule.
+issues: see `check/issues.md`, one issue per rule.

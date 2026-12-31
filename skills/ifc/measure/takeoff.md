@@ -61,14 +61,14 @@ measuring the shapes gives 5,505 m²."
   and say so. No number follows a rule such as DIN 277 by itself.
 - Reinforcement: a weight that is not stored is the measured volume times 7,850 kg/m³.
   Say that the density is an assumption, and take the volume from the script: your own
-  code gets bars wrong (`geometry.md`).
+  code gets bars wrong (`measure/geometry.md`).
 - Doors and windows: count by type. `OverallWidth` and `OverallHeight` of the element
   are in project units. Some exporters swap the two, and one public file says 2.35 m
   for windows of 1.5 m: check their product against the measured area.
 - Waste, laps, formwork and reinforcement are not in the model. Do not add them
   unless asked, and then as a separate line.
 
-**Writing quantities into a model** that has none is an edit: read `editing.md`
+**Writing quantities into a model** that has none is an edit: read `change/editing.md`
 first. The `ifc5d` package calculates standard quantity sets:
 
 ```python

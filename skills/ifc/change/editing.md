@@ -23,7 +23,7 @@ a model*).
 5. **Verify** against the written file: run again with `APPLY = False`, which
    must report nothing to change, then run schema validation. Then run
    `scripts/compare.py original.ifc edited.ifc` from this skill's folder. It must
-   list the change the user asked for and nothing else (`comparing.md`): if it lists more,
+   list the change the user asked for and nothing else (`check/comparing.md`): if it lists more,
    stop and find out why. If shapes were touched, look at them with `scripts/snapshot.py`.
 6. **Report a diff**, not "done": count, attributes, before and after for a
    sample, and confirmation that the original is untouched.

@@ -52,5 +52,5 @@ with `container` or `aggregate`, unchanged elements are reported as changed, eve
 between two identical files.
 
 **To show the result**, send the GlobalIds of added and changed elements to the
-IFC Viewer if it is connected (`viewer.md`), or draw them with
+IFC Viewer if it is connected (`share/viewer.md`), or draw them with
 `scripts/snapshot.py --mark`. Deleted elements exist only in the old file.

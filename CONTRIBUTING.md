@@ -8,7 +8,7 @@ see it.
 
 | branch | what it holds |
 |---|---|
-| `main` | the skills, as people install them |
+| `main` | the skill, as people install it |
 | `dev` | the same, plus `tests/` and `evals/` |
 
 Work on `dev`, and open pull requests against `dev`. `main` changes only with a release.
@@ -18,22 +18,24 @@ Work on `dev`, and open pull requests against `dev`. `main` changes only with a 
 | file | loaded |
 |---|---|
 | `skills/ifc/SKILL.md` | for every IFC question; keep it under 400 lines |
-| `skills/ifc/editing.md` | before any change |
-| the other guides in `skills/ifc/` | for one job each; keep them under 100 lines |
+| `skills/ifc/measure/` | for one job each: quantities, geometry, location, services, costs |
+| `skills/ifc/check/` | for one job each: versions, clashes, IDS, BCF |
+| `skills/ifc/change/` | for one job each: create, clean; `editing.md` before any change |
+| `skills/ifc/share/` | for one job each: anonymise, export, viewer |
 | `skills/ifc/scripts/ifcs.py` | copied into the user's project for fast mode |
-| `skills/ifc-create/`, `ifc-ids/`, `ifc-anonymise/` | on their own, for bigger jobs |
 
 Put material in `SKILL.md` only if most conversations need it; otherwise it belongs in a
-guide that `SKILL.md` points to. A new job becomes a guide. It becomes a skill of its own
-only when someone would ask for it without thinking of the `ifc` skill.
+guide that `SKILL.md` points to. A new job becomes a guide in one of the four folders. Keep
+guides under 100 lines; only `creating.md`, `ids.md` and `anonymise.md` may be longer.
+In a guide, write names of other guides with their folder, such as `change/editing.md`.
 
-## Rules for the skills
+## Rules for the skill
 
 - Explain what to do and name the IfcOpenShell functions; agents write routine
   code themselves. Add code only where it is hard to get right, and a program only
   where a mistake would go unnoticed.
 - The safety rules for editing stay in `skills/ifc/SKILL.md` too, so they apply
-  even if the agent never opens `editing.md`.
+  even if the agent never opens `change/editing.md`.
 - Prefer general IFC knowledge that stays true across IfcOpenShell releases. If
   something depends on the version, say which.
 - Every rule must keep answers honest: say where a number came from and out of

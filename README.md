@@ -11,7 +11,7 @@
   <a href="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml"><img src="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml/badge.svg?branch=dev" alt="Tests"></a>
 </p>
 
-Ask a coding agent about an `.ifc` file. These skills are instructions and small
+Ask a coding agent about an `.ifc` file. This skill is a set of instructions and small
 programs that make it query the actual file with
 [IfcOpenShell](https://ifcopenshell.org/), check the official IFC schema, and say
 where each number comes from. For example:
@@ -24,15 +24,17 @@ where each number comes from. For example:
 The numbers are real. The model is the architecture of the public
 [DigitalHub](https://github.com/RWTH-E3D/DigitalHub) project of RWTH Aachen, version 2.
 
-A model is changed only when you ask for it: in a copy, and after you have approved
-the change.
+## What you can ask
 
-| skill | what it does |
-|---|---|
-| [`ifc`](skills/ifc/SKILL.md) | answer questions, check, measure, compare versions, find clashes, write BCF issues, export to Excel, clean and safely edit models |
-| [`ifc-create`](skills/ifc-create/SKILL.md) | build new geometry, then check it and look at it |
-| [`ifc-ids`](skills/ifc-ids/SKILL.md) | turn requirements into IDS files, and prove that every rule works |
-| [`ifc-anonymise`](skills/ifc-anonymise/SKILL.md) | remove names, addresses and coordinates before a model is shared |
+It is one skill, `ifc`, with guides and programs for four kinds of jobs. The agent reads
+only the guide it needs.
+
+| | jobs | for example |
+|---|---|---|
+| **[Measure](skills/ifc/measure)** | counts and properties, quantity takeoff, building services, location, schedules and costs | `Summarise model.ifc` <br> `What is the net wall area per storey?` |
+| **[Check](skills/ifc/check)** | missing data, validation, two versions, clashes, IDS rules, BCF issues | `Which walls have no fire rating?` <br> `What changed between v1.ifc and v2.ifc?` <br> `Which ducts run through walls without an opening?` <br> `Turn this room list into an IDS file and test it on model.ifc` |
+| **[Change](skills/ifc/change)** | edit data, build new models, clean, split and merge | `Add fire rating F30 to the external walls` <br> `Build a two-storey house, 10 x 8 m, with a gable roof` |
+| **[Share](skills/ifc/share)** | anonymise, export to Excel, show elements in the editor | `Make a copy of model.ifc that we can publish` <br> `Export a door schedule to Excel` |
 
 ## Install
 
@@ -47,7 +49,7 @@ If pip answers `externally-managed-environment`, run `python3 -m venv .venv` and
 `source .venv/bin/activate` first, and start the agent from the same terminal. The
 agent will tell you when a job needs one more package.
 
-**2. The skills.** In Claude Code, they are a plugin:
+**2. The skill.** In Claude Code, it is a plugin:
 
 ```bash
 claude plugin marketplace add nbharathik/ifc-skills
@@ -60,41 +62,27 @@ For other agents that can run shell commands, with Node.js installed:
 npx skills add nbharathik/ifc-skills
 ```
 
-Or copy the folders in `skills/` into the agent's skills folder, next to each other.
-An agent that does not know skills needs a line in its instruction file, such as
-`AGENTS.md`, with the path to the copy: "For anything involving IFC files, read
-`skills/ifc/SKILL.md` and follow it."
+Or copy the folder `skills/ifc` into the agent's skills folder. An agent that does not
+know skills needs a line in its instruction file, such as `AGENTS.md`, with the path to
+the copy: "For anything involving IFC files, read `skills/ifc/SKILL.md` and follow it."
 
-`ifc` works alone. The other three use its programs, so keep `ifc` with them.
+Then open a project that contains an `.ifc` file and ask. In Claude Code you can also call
+the skill by name: `/ifc-skills:ifc` if you installed the plugin, `/ifc` if you copied it.
 
-**To update**, run `claude plugin update ifc-skills@ifc-skills`, or
-`npx skills update --discover`, which also installs new skills, or copy the folders
-again. Nothing updates by itself. Please update version 0.1.0: it could give wrong
-weights, areas and volumes.
+**To update**, run `claude plugin update ifc-skills@ifc-skills`, or `npx skills update`,
+or copy the folder again. Nothing updates by itself. Please update version 0.1.0: it
+could give wrong weights, areas and volumes.
 
-## Use it
+## Your model stays safe
 
-Open a project that contains an `.ifc` file and ask:
+- A model is changed only when you ask for it: in a copy, and after you have approved the
+  change.
+- The model stays on your computer. What the agent reads from it goes to the provider of
+  the agent, like everything else in the conversation.
+- The agent works in a `.ifc-skills/` folder in your project, which git ignores.
 
-- `Summarise model.ifc`
-- `Which walls have no fire rating?`
-- `Add fire rating F30 to the external walls`
-- `What changed between v1.ifc and v2.ifc?`
-- `Which ducts run through walls without an opening?`
-- `Check this model against requirements.ids`
-- `Turn this room list into an IDS file and test it on model.ifc`
-- `Build a two-storey house, 10 x 8 m, with a gable roof`
-- `Make a copy of model.ifc that we can publish`
-
-In Claude Code you can also call a skill by name: `/ifc-skills:ifc` if you installed
-the plugin, `/ifc` if you copied the skills.
-
-The agent works in a `.ifc-skills/` folder in your project, which git ignores. Your
-model stays on your computer, but what the agent reads from it goes to the provider of
-the agent, like everything else in the conversation.
-
-The programs in the skills also run without an agent. They print JSON and never change
-the model they read:
+The programs also run without an agent. They print JSON and never change the model they
+read:
 
 ```bash
 python skills/ifc/scripts/compare.py old.ifc new.ifc
@@ -107,9 +95,9 @@ checked against IfcOpenShell. The code in the guides is run as printed, the prog
 run on models with known answers, and most traps that a guide warns about have a test.
 This happens for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0. The tests are on the
 [`dev` branch](https://github.com/nbharathik/ifc-skills/tree/dev/tests), so that you
-install only the skills.
+install only the skill.
 
-The tests check the skills, not what an agent makes of them. An agent can still be
+The tests check the skill, not what an agent makes of it. An agent can still be
 wrong, so look at the source it names.
 
 ## IFC Viewer in your editor

@@ -8,7 +8,7 @@ rooms, materials with layers, colours and properties.
 
 Every number below is in metres. The file is in millimetres, so `K` converts wherever
 the API wants project units. Which call wants which is the easiest thing to get wrong;
-the table is in SKILL.md.
+the table is in change/creating.md.
 """
 
 import contextlib

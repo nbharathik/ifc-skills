@@ -1,7 +1,7 @@
 # Measuring shapes with your own code
 
 Part of the `ifc` skill. Read this before writing code with `ifcopenshell.geom`. For
-areas and volumes, run `scripts/takeoff.py` instead (`takeoff.md`).
+areas and volumes, run `scripts/takeoff.py` instead (`measure/takeoff.md`).
 
 Set `use-world-coords`. Output is in metres, so do not scale it again.
 `ifcopenshell.util.shape` has `get_volume`, `get_area` and `get_bbox`.

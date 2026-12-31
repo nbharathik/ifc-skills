@@ -53,7 +53,7 @@ does not fit together.
 
 ## Writing
 
-This is an edit: `editing.md` applies. Get the origin, the height, the rotation
+This is an edit: `change/editing.md` applies. Get the origin, the height, the rotation
 and the coordinate system from the user or a surveyor. Never estimate them from an
 address.
 

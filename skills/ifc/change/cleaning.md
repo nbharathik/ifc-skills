@@ -1,6 +1,6 @@
 # Fixing and cleaning models
 
-Part of the `ifc` skill. Read `editing.md` first: work on a copy, propose, apply,
+Part of the `ifc` skill. Read `change/editing.md` first: work on a copy, propose, apply,
 verify.
 
 IfcPatch has ready-made recipes. Arguments are positional:
@@ -34,7 +34,7 @@ Recipes with harmless names change shapes, types and coordinates.
 | Properties as a database | `ExtractPropertiesToSQLite`, `[]` | an export for queries, not a model |
 | Unused types | `root.remove_product` for types where `element_util.get_types(t)` is empty | they may be a library someone keeps on purpose; ask |
 | Proxies that are really something | `root.reassign_class(model, product=el, ifc_class="IfcFan")` | keeps the GlobalId, properties, shape and storey, but see *Changing a class* below |
-| Remove personal data | the `ifc-anonymise` skill | not `PurgeData` |
+| Remove personal data | `share/anonymise.md` | not `PurgeData` |
 
 **Extract or split by deleting.** On a copy, keep the wanted elements together
 with their parts, their parents and the openings that cut them, and call
@@ -79,7 +79,7 @@ Areas and volumes have their own units and stay as they are.
   1000 yourself, only on the main contexts: `by_type(..., include_subtypes=False)`.
 - It keeps the georeferencing only when `IfcProjectedCRS.MapUnit` is set. If it is
   not, the building moves by a factor of 1000. Check one point before and after
-  with `geolocation.auto_xyz2enh` (see `georeferencing.md`).
+  with `geolocation.auto_xyz2enh` (see `measure/georeferencing.md`).
 
 **What to clean, if the user just says "clean this up".** Ask nothing yet: run the
 health check and schema validation from `SKILL.md`, list what you found with

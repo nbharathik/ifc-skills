@@ -18,7 +18,7 @@ import ifcpatch
 import numpy as np
 import pytest
 from common import (
-    SCHEMAS, SKILLS, TEMP, box, build, command, drawn, faces, house_file, named, prism, program, quiet, save,
+    SCHEMAS, SKILL, TEMP, box, build, command, drawn, faces, house_file, named, prism, program, quiet, save,
 )
 
 import ifcopenshell
@@ -41,36 +41,36 @@ from ifctester import ids
 api = ifcopenshell.api
 
 
-@pytest.mark.parametrize("skill, name, arguments", [
-    ("ifc", "takeoff", ["model.ifc", "IfcWall", "--out", "model.ifc"]),
-    ("ifc", "compare", ["model.ifc", "model.ifc", "--out", "model.ifc"]),
-    ("ifc", "snapshot", ["model.ifc", "model.ifc"]),
-    ("ifc", "clash", ["model.ifc", "IfcWall", "model.ifc", "IfcSlab", "--out", "model.ifc"]),
-    ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out", "model.ifc"]),
-    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "new.ifc", "--out", "model.ifc"]),
-    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifc"]),
-    ("ifc-anonymise", "anonymise", ["clean", "model.ifc", "model.ifczip"]),
-    ("ifc-create", "example_house", ["model.ifczip"]),
+@pytest.mark.parametrize("name, arguments", [
+    ("takeoff", ["model.ifc", "IfcWall", "--out", "model.ifc"]),
+    ("compare", ["model.ifc", "model.ifc", "--out", "model.ifc"]),
+    ("snapshot", ["model.ifc", "model.ifc"]),
+    ("clash", ["model.ifc", "IfcWall", "model.ifc", "IfcSlab", "--out", "model.ifc"]),
+    ("anonymise", ["scan", "model.ifc", "--out", "model.ifc"]),
+    ("anonymise", ["clean", "model.ifc", "new.ifc", "--out", "model.ifc"]),
+    ("anonymise", ["clean", "model.ifc", "model.ifc"]),
+    ("anonymise", ["clean", "model.ifc", "model.ifczip"]),
+    ("example_house", ["model.ifczip"]),
 ])
-def test_no_program_writes_over_a_model(skill, name, arguments, tmp_path):
+def test_no_program_writes_over_a_model(name, arguments, tmp_path):
     """The last two are a trap of IfcOpenShell: to write a zip, it writes model.ifc first and then deletes it."""
     model = tmp_path / "model.ifc"
     shutil.copy(house_file()[0], model)
     before = model.read_bytes()
-    path = SKILLS / skill / "scripts" / f"{name}.py"
+    path = SKILL / "scripts" / f"{name}.py"
     done = subprocess.run([sys.executable, path, *arguments], capture_output=True, text=True, cwd=tmp_path)
     assert model.is_file() and model.read_bytes() == before
     assert done.returncode and "Traceback" not in done.stderr and "model" in done.stderr, done.stderr
 
 
-@pytest.mark.parametrize("skill, name, arguments", [
-    ("ifc", "takeoff", ["cut.ifc", "IfcWall"]), ("ifc", "compare", ["model.ifc", "cut.ifc"]),
-    ("ifc", "snapshot", ["cut.ifc", "new.png"]), ("ifc-create", "check_model", ["cut.ifc"]),
-    ("ifc", "clash", ["model.ifc", "IfcWall", "cut.ifc", "IfcSlab", "--out", "new.csv"]),
-    ("ifc-ids", "prove_ids", ["rules.ids", "cut.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "cut.ifc"]),
-    ("ifc-anonymise", "anonymise", ["clean", "cut.ifc", "new.ifc"]),
+@pytest.mark.parametrize("name, arguments", [
+    ("takeoff", ["cut.ifc", "IfcWall"]), ("compare", ["model.ifc", "cut.ifc"]),
+    ("snapshot", ["cut.ifc", "new.png"]), ("check_model", ["cut.ifc"]),
+    ("clash", ["model.ifc", "IfcWall", "cut.ifc", "IfcSlab", "--out", "new.csv"]),
+    ("prove_ids", ["rules.ids", "cut.ifc"]), ("anonymise", ["scan", "cut.ifc"]),
+    ("anonymise", ["clean", "cut.ifc", "new.ifc"]),
 ])
-def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_path):
+def test_programs_refuse_a_model_that_was_cut_off(name, arguments, tmp_path):
     """IfcOpenShell opens what is left of a broken download, says nothing, and finds no walls on any storey."""
     text = pathlib.Path(house_file()[0]).read_bytes()
     (tmp_path / "model.ifc").write_bytes(text)
@@ -81,7 +81,7 @@ def test_programs_refuse_a_model_that_was_cut_off(skill, name, arguments, tmp_pa
     count = "import ifcopenshell, sys; print(len(ifcopenshell.open(sys.argv[1]).by_type('IfcWall')))"
     opened = subprocess.run([sys.executable, "-c", count, "cut.ifc"], capture_output=True, text=True, cwd=tmp_path)
     assert (opened.returncode, opened.stdout, opened.stderr) == (0, "9\n", "")
-    done = command(SKILLS / skill / "scripts" / f"{name}.py", *arguments, folder=tmp_path)
+    done = command(SKILL / "scripts" / f"{name}.py", *arguments, folder=tmp_path)
     assert done.returncode == 1 and "cut.ifc was cut off" in done.stderr and not list(tmp_path.glob("new.*"))
 
 
@@ -103,7 +103,7 @@ def test_programs_refuse_a_model_with_lines_that_cannot_be_read(damage, tmp_path
     first, second = [i for i, line in enumerate(lines) if "=IFCWALL(" in line][:2]
     lines[second] = change(lines[second], lines[first])
     path.write_text("".join(lines), encoding="utf-8")
-    load = program("ifc", "takeoff").load  # tests/test_repo.py checks that it is the same in all programs
+    load = program("takeoff").load  # tests/test_repo.py checks that it is the same in all programs
     if message is None:
         assert len(load(str(path)).by_type("IfcWall")) == 9
     else:
@@ -118,18 +118,18 @@ def test_programs_refuse_a_model_with_a_damaged_relationship(tmp_path):
     line = next(line for line in text.splitlines() if "=IFCRELCONTAINEDINSPATIALSTRUCTURE(" in line)
     path.write_text(text.replace(line, line.replace("=", "5", 1)), encoding="utf-8")
     with pytest.raises((SystemExit, ifcopenshell.Error), match="cannot read|yntax|arse"):
-        program("ifc", "takeoff").load(str(path))
+        program("takeoff").load(str(path))
 
 
-@pytest.mark.parametrize("skill, name, arguments", [
-    ("ifc", "takeoff", ["model.ifc", "IfcColumn", "--out"]), ("ifc", "compare", ["model.ifc", "model.ifc", "--out"]),
-    ("ifc", "snapshot", ["model.ifc"]), ("ifc-anonymise", "anonymise", ["scan", "model.ifc", "--out"]),
-    ("ifc", "clash", ["model.ifc", "IfcWall", "model.ifc", "IfcDuctSegment", "--out"]),
+@pytest.mark.parametrize("name, arguments", [
+    ("takeoff", ["model.ifc", "IfcColumn", "--out"]), ("compare", ["model.ifc", "model.ifc", "--out"]),
+    ("snapshot", ["model.ifc"]), ("anonymise", ["scan", "model.ifc", "--out"]),
+    ("clash", ["model.ifc", "IfcWall", "model.ifc", "IfcDuctSegment", "--out"]),
 ])
-def test_programs_make_the_folder_for_their_results(skill, name, arguments, tmp_path):
+def test_programs_make_the_folder_for_their_results(name, arguments, tmp_path):
     shutil.copy(house_file()[0], tmp_path / "model.ifc")
     for folder in (".ifc-skills", "elsewhere"):
-        command(SKILLS / skill / "scripts" / f"{name}.py", *arguments, f"{folder}/result", folder=tmp_path)
+        command(SKILL / "scripts" / f"{name}.py", *arguments, f"{folder}/result", folder=tmp_path)
         assert (tmp_path / folder / "result").stat().st_size
     assert (tmp_path / ".ifc-skills/.gitignore").read_text() == "*\n"
     assert not (tmp_path / "elsewhere/.gitignore").exists(), "a folder of the user is not changed"
@@ -158,7 +158,7 @@ def pixels(path):
 
 def picture(*options, model=None):
     out = TEMP / "picture.png"
-    done = command(SKILLS / "ifc/scripts/snapshot.py", model or house_file()[0], out, "--size", "600x450", *options)
+    done = command(SKILL / "scripts/snapshot.py", model or house_file()[0], out, "--size", "600x450", *options)
     assert done.returncode == 0, done.stderr
     return pixels(out), json.loads(done.stdout)
 
@@ -175,7 +175,7 @@ def test_snapshot_draws_every_view():
         assert image.shape == (450, 600, 3) and 0.15 < share(image) < 0.95, view
         seen.add(image.tobytes())
     assert len(seen) == 8
-    call = [sys.executable, str(SKILLS / "ifc/scripts/snapshot.py"), house_file()[0], str(TEMP / "x.png")]
+    call = [sys.executable, str(SKILL / "scripts/snapshot.py"), house_file()[0], str(TEMP / "x.png")]
     refused = subprocess.run([*call, "--view", "right"], capture_output=True, text=True)
     assert refused.returncode != 0 and "north, east, west" in refused.stderr and "Traceback" not in refused.stderr
 
@@ -199,8 +199,8 @@ def test_snapshot_fills_exactly_the_pixels_inside_each_triangle(limit, at_once, 
     random, width, height = np.random.default_rng(5), 60, 40
     points, height_of = random.uniform(-15, 70, (50, 3, 3)), random.uniform(0, 1, (50, 3))
     points[:44, 2, :2] = points[:44, 1, :2] + random.uniform(0, 2, (44, 2))
-    monkeypatch.setattr(program("ifc", "snapshot"), "AT_ONCE", at_once)
-    seen, depth = program("ifc", "snapshot").rasterise(points, height_of, limit, width, height)
+    monkeypatch.setattr(program("snapshot"), "AT_ONCE", at_once)
+    seen, depth = program("snapshot").rasterise(points, height_of, limit, width, height)
     x, y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
     pixels_at = np.stack([x.ravel(), y.ravel(), np.ones(width * height)])
     nearest, expected = np.full(width * height, -np.inf), np.full(width * height, -1)
@@ -286,7 +286,7 @@ def test_snapshot_says_what_it_shows():
         red = (image[:, :, 0].astype(int) - image[:, :, 1] > 60).any()
         assert (report["marked_visible"], red) == (visible, bool(visible)), (name, options)
     for option, unknown in (("--mark", "2O2Fr$t4X7Zf8NOew3FKau"), ("--only", "IfcWal"), ("--hide", "IfcRof")):
-        refused = command(SKILLS / "ifc/scripts/snapshot.py", path, TEMP / "x.png", option, unknown)
+        refused = command(SKILL / "scripts/snapshot.py", path, TEMP / "x.png", option, unknown)
         assert refused.returncode != 0 and unknown in refused.stderr
 
 
@@ -314,7 +314,7 @@ def fast_mode(tmp_path):
     shutil.copy(house_file()[0], tmp_path / "model.ifc")
     scratch = tmp_path / ".ifc-skills"
     scratch.mkdir()
-    shutil.copy(SKILLS / "ifc/scripts/ifcs.py", scratch)
+    shutil.copy(SKILL / "scripts/ifcs.py", scratch)
 
     def run(*arguments, code=None):
         if code:
@@ -529,7 +529,7 @@ def test_fast_mode_runs_code_only_for_its_own_user(fast_mode):
         assert json.loads(connection.makefile().readline()) == {"ok": False, "error": "unauthorized"}
 
 
-# ---- ifc-create ----------------------------------------------------------------------------------
+# ---- creating ----------------------------------------------------------------------------------
 
 
 def builder(model):
@@ -792,7 +792,7 @@ def test_check_model_finds_exactly_the_mistake(name, monkeypatch):
             expected = [problem for problem in expected if problem != "schema"]
         if "schema" not in expected:  # all the rules of the schema take 5 seconds
             monkeypatch.setattr(ifcopenshell.validate, "validate", lambda *_, **__: None)
-        problems = quiet(program("ifc-create", "check_model").check, save(model, "mistake.ifc"))["problems"]
+        problems = quiet(program("check_model").check, save(model, "mistake.ifc"))["problems"]
         found = [f"{kind}: {p['name']}" if "name" in p else kind for kind in problems for p in problems[kind]]
         assert sorted(set(found)) == expected and len(found) == len(expected), (place, problems)
 
@@ -800,16 +800,16 @@ def test_check_model_finds_exactly_the_mistake(name, monkeypatch):
 @pytest.fixture(scope="module")
 def example():
     path = TEMP / "example.ifc"
-    command(SKILLS / "ifc-create/scripts/example_house.py", path)
+    command(SKILL / "scripts/example_house.py", path)
     return str(path)
 
 
 def test_example_house_is_sound(example):
-    done = command(SKILLS / "ifc-create/scripts/check_model.py", example)
+    done = command(SKILL / "scripts/check_model.py", example)
     report = json.loads(done.stdout)
     assert done.returncode == 0 and report["problems"] == {}
     assert report["schema_check"] == "attributes and all schema rules"
-    rows, takeoff = program("ifc", "takeoff").takeoff(example, "IfcWall")
+    rows, takeoff = program("takeoff").takeoff(example, "IfcWall")
     assert (len(rows), takeoff["totals"]["measured Volume"]["total"]) == (9, pytest.approx(54.14, abs=0.02))
 
 
@@ -823,7 +823,7 @@ def test_example_house_has_the_brick_outside(example):
 
 
 def test_example_house_follows_its_design(tmp_path):
-    text = (SKILLS / "ifc-create/scripts/example_house.py").read_text(encoding="utf-8")
+    text = (SKILL / "scripts/example_house.py").read_text(encoding="utf-8")
     for old, new in (
         ("LENGTH, WIDTH = 10.0, 8.0", "LENGTH, WIDTH = 12.0, 9.0"), ("OVERHANG = 40.0, 0.5", "OVERHANG = 30.0, 0.5"),
         ('"raw": "MILLIMETERS"', '"raw": "METERS"'), ("K = 1000.0", "K = 1.0"),
@@ -832,7 +832,7 @@ def test_example_house_follows_its_design(tmp_path):
         text = text.replace(old, new)
     (tmp_path / "house.py").write_text(text, encoding="utf-8")
     command(tmp_path / "house.py", tmp_path / "house.ifc")
-    report = quiet(program("ifc-create", "check_model").check, str(tmp_path / "house.ifc"))
+    report = quiet(program("check_model").check, str(tmp_path / "house.ifc"))
     assert report["problems"] == {} and report["size_m"][:2] == [13.0, 10.0], "the roof covers the larger house"
 
 
@@ -855,7 +855,7 @@ def test_walls_around_any_outline_have_no_gap_and_no_overlap(outline, tmp_path):
 
     from common import volumes
 
-    spec = importlib.util.spec_from_file_location("example_house_copy", SKILLS / "ifc-create/scripts/example_house.py")
+    spec = importlib.util.spec_from_file_location("example_house_copy", SKILL / "scripts/example_house.py")
     house = importlib.util.module_from_spec(spec)
     quiet(spec.loader.exec_module, house)
     points = [(50.0 + x, float(y)) for x, y in outline]
@@ -866,7 +866,7 @@ def test_walls_around_any_outline_have_no_gap_and_no_overlap(outline, tmp_path):
     assert total == pytest.approx((polygon_area(points) - polygon_area(house.inset(points, 0.3))) * 2.5, rel=1e-6)
 
 
-# ---- ifc-ids -------------------------------------------------------------------------------------
+# ---- IDS -------------------------------------------------------------------------------------
 
 
 def rule_set():
@@ -978,7 +978,7 @@ def test_prove_ids_verdicts():
     rules, path = str(TEMP / "rules.ids"), save(model, "rules.ifc")
     file.to_xml(rules)
     before = pathlib.Path(path).read_bytes()
-    report = quiet(program("ifc-ids", "prove_ids").prove, rules, path)
+    report = quiet(program("prove_ids").prove, rules, path)
     assert {s["specification"]: s["verdict"] for s in report["specifications"]} == expected
     assert pathlib.Path(path).read_bytes() == before, "the model on disk is untouched"
     json.dumps(report)
@@ -996,7 +996,7 @@ def fire_rule(model, ratings, applies_to=None, **options):
     rule.applicability, rule.requirements = [applies_to or ids.Entity("IFCWALL")], [ids.Property(**rating)]
     file.specifications.append(rule)
     file.to_xml(str(TEMP / "fire.ids"))
-    report = quiet(program("ifc-ids", "prove_ids").prove, str(TEMP / "fire.ids"), save(model, "fire.ifc"))
+    report = quiet(program("prove_ids").prove, str(TEMP / "fire.ids"), save(model, "fire.ifc"))
     return report["specifications"][0]
 
 
@@ -1035,11 +1035,11 @@ def test_prove_ids_says_when_nobody_filled_a_property_in():
 def test_prove_ids_reports_a_broken_file():
     path = TEMP / "broken.ids"
     path.write_text("<ids>not an ids file</ids>")
-    done = command(SKILLS / "ifc-ids/scripts/prove_ids.py", path, house_file()[0])
+    done = command(SKILL / "scripts/prove_ids.py", path, house_file()[0])
     assert done.returncode == 1 and json.loads(done.stdout)["valid_file"] is False
 
 
-# ---- ifc-anonymise -------------------------------------------------------------------------------
+# ---- anonymising -------------------------------------------------------------------------------
 
 SECRETS = (
     "Mustermann",
@@ -1096,7 +1096,7 @@ def schema_issues(path):
 def test_anonymise_removes_everything_personal_and_nothing_else(schema):
     source, target = secret_house(schema), str(TEMP / f"shared-{schema}.ifc")
     original = pathlib.Path(source).read_bytes()
-    report = program("ifc-anonymise", "anonymise").clean(
+    report = program("anonymise").clean(
         source, target, terms=["Büro Müller=Office 1", "Lindner"], properties=["Bauherr"]
     )
     assert report["still_present"] == {} and report["before"] == report["after"]
@@ -1117,7 +1117,7 @@ def test_anonymise_removes_everything_personal_and_nothing_else(schema):
     assert "Kalksandstein" in "".join(texts), "ordinary data stays"
     assert not (clean.by_type("IfcMapConversion") if schema != "IFC2X3" else ())
 
-    changes = program("ifc", "compare").compare(source, target)
+    changes = program("compare").compare(source, target)
     assert (changes["added"], changes["deleted"]) == (0, 0)
     assert set(changes["changes_by_kind"]) <= {"attribute", "property", "part of"}, "shapes, types and materials stay"
     assert schema_issues(target) == schema_issues(source) == 0
@@ -1151,7 +1151,7 @@ def test_anonymise_is_never_silent(schema):
     note(model, wall, Verfasser="H. Jansen", Flurstueck="Warnow 12/7", Latitude=number("IfcReal", 54.125))
     note(model, wall, Bemerkung="Ott fragen, 18055, (0381) 498-1234, Statik von Nordbau")
     model.by_type("IfcSlab")[0].Description = "wie bei Hansen"
-    report = program("ifc-anonymise", "anonymise").clean(save(model, "hints.ifc"), str(TEMP / "hints-clean.ifc"))
+    report = program("anonymise").clean(save(model, "hints.ifc"), str(TEMP / "hints-clean.ifc"))
 
     clean = ifcopenshell.open(report["written"])
     notes = element_util.get_pset(clean.by_type("IfcSite")[0], "Notes")
@@ -1169,7 +1169,7 @@ def test_anonymise_is_never_silent(schema):
 
 def test_anonymise_notices_shapes_at_map_coordinates():
     model, _ = build()
-    run = program("ifc-anonymise", "anonymise").clean
+    run = program("anonymise").clean
     label = "the shapes themselves sit at map coordinates"
     assert label not in run(save(model, "near.ifc"), str(TEMP / "near-clean.ifc"))["you_decide"]
     corner = [312_700_000.0, 5_997_300_000.0, 0.0]  # in mm, inside the shape: the placement stays at the origin
@@ -1199,10 +1199,10 @@ def test_anonymise_removes_the_place_where_a_model_was_before(schema):
         model.create_entity("IfcGeographicCRS", Name="EPSG:4326", Description="Hafen")
     source, target = save(model, f"moved-{schema}.ifc"), str(TEMP / f"moved-{schema}-clean.ifc")
     assert "59973" in pathlib.Path(source).read_text()
-    report = program("ifc-anonymise", "anonymise").clean(source, target)
+    report = program("anonymise").clean(source, target)
     assert "59973" not in pathlib.Path(target).read_text() and "Hafen" not in pathlib.Path(target).read_text()
     assert "the shapes themselves sit at map coordinates" not in report["you_decide"]
-    changes = program("ifc", "compare").compare(source, target)
+    changes = program("compare").compare(source, target)
     assert set(changes["changes_by_kind"]) <= {"attribute", "part of"}, "nothing moved, and no shape changed"
 
 
@@ -1214,7 +1214,7 @@ def test_anonymise_leaves_ordinary_words_and_the_software_alone():
     model.by_type("IfcBuilding")[0].Name = "Office Building"
     note(model, model.by_type("IfcProject")[0], Bauherr="Planwerk", Projektstatus="Projektstatus")
     note(model, model.by_type("IfcWall")[0], Farbe="Putz Weiß", Nutzung="Office Building", Quelle="Planwerk, WEISS")
-    source, run = save(model, "ordinary.ifc"), program("ifc-anonymise", "anonymise").clean
+    source, run = save(model, "ordinary.ifc"), program("anonymise").clean
 
     def notes(report, cls):
         clean = ifcopenshell.open(report["written"])  # a name of its own: 0.9.0 forgets elements of a closed model
@@ -1241,7 +1241,7 @@ def cleaned(name, texts, people=(), prepare=None, **options):
     note(model, model.by_type("IfcWall")[0], **{f"Text {i}": text for i, text in enumerate(texts)})
     if prepare:
         prepare(model)
-    report = program("ifc-anonymise", "anonymise").clean(
+    report = program("anonymise").clean(
         save(model, f"{name}.ifc"), str(TEMP / f"{name}-clean.ifc"), **options
     )
     result = ifcopenshell.open(report["written"])  # in a variable, because 0.9 needs it as long as its elements
@@ -1276,7 +1276,7 @@ def test_anonymise_removes_the_name_of_a_bridge():
     api.aggregate.assign_object(model, products=[bridge], relating_object=site)
     note(model, bridge, Client="Autobahn Nord", Spannweite="weit")
     note(model, model.by_type("IfcWall")[0], Lage=f"{name}, Achse 10")
-    report = program("ifc-anonymise", "anonymise").clean(save(model, "bridge.ifc"), str(TEMP / "bridge-clean.ifc"))
+    report = program("anonymise").clean(save(model, "bridge.ifc"), str(TEMP / "bridge-clean.ifc"))
     clean = ifcopenshell.open(report["written"])
     bridge, wall = clean.by_type("IfcBridge")[0], clean.by_type("IfcWall")[0]
     assert (bridge.Name, bridge.LongName, clean.by_type("IfcBuilding")[0].Name) == ("Bridge 1", None, "Building 1")
@@ -1339,13 +1339,13 @@ def test_anonymise_names_what_it_leaves():
     new("IfcPermit", Name="Bauantrag", LongDescription="Antrag von Hansen")
     new("IfcWorkPlan", Name="Plan", Purpose="für Hansen", CreationDate="2026-01-01", StartTime="2026-01-01")
     model.create_entity("IfcDocumentInformation", "D1", "Gutachten", IntendedUse="nur für Hansen")
-    report = program("ifc-anonymise", "anonymise").clean(save(model, "4x3.ifc"), str(TEMP / "4x3-clean.ifc"))
+    report = program("anonymise").clean(save(model, "4x3.ifc"), str(TEMP / "4x3-clean.ifc"))
     listed = {each["value"] for each in report["you_decide"]["descriptions"]["most_common"]}
     assert {"laut Hansen", "Antrag von Hansen", "für Hansen", "nur für Hansen"} <= listed
 
 
 def test_anonymise_says_when_an_option_did_nothing():
-    source, run = secret_house("IFC4"), program("ifc-anonymise", "anonymise").clean
+    source, run = secret_house("IFC4"), program("anonymise").clean
     options = dict(terms=["Hafenstraße 12", "Lindnr"], properties=["Bauherr", "Bauher"])
     report = run(source, str(TEMP / "options.ifc"), **options)
     assert report["your_options"]["--term Hafenstraße 12"], "it went with its field"
@@ -1356,7 +1356,7 @@ def test_anonymise_says_when_an_option_did_nothing():
 
 def test_anonymise_can_keep_groups_and_change_ids():
     source = secret_house("IFC4")
-    run = program("ifc-anonymise", "anonymise").clean
+    run = program("anonymise").clean
     report = run(source, str(TEMP / "kept.ifc"), keep=("location", "project"))
     kept = ifcopenshell.open(report["written"])
     assert kept.by_type("IfcMapConversion") and kept.by_type("IfcBuilding")[0].Name == "Haus Müller"
@@ -1395,7 +1395,7 @@ def test_anonymise_can_keep_groups_and_change_ids():
 
 def test_anonymise_on_the_command_line():
     source = secret_house("IFC4")
-    tool = SKILLS / "ifc-anonymise/scripts/anonymise.py"
+    tool = SKILL / "scripts/anonymise.py"
     found = json.loads(command(tool, "scan", source).stdout)
     assert {"people", "organisations", "addresses", "location", "project", "texts"} <= set(found["clean_removes"])
     assert found["you_decide"]["room names"]["different_values"] == 4
@@ -1419,7 +1419,7 @@ def test_anonymise_does_not_hang_on_a_long_text_without_spaces():
 
 def test_anonymise_keeps_its_list_out_of_git(tmp_path):
     """The list holds every name that was found, so `git add .` must not take it along."""
-    tool, scratch = SKILLS / "ifc-anonymise/scripts/anonymise.py", tmp_path / ".ifc-skills"
+    tool, scratch = SKILL / "scripts/anonymise.py", tmp_path / ".ifc-skills"
     command(tool, "scan", secret_house("IFC4"), "--out", scratch / "findings.json")
     assert json.loads((scratch / "findings.json").read_text(encoding="utf-8"))["clean_removes"]["people"]
     assert (scratch / ".gitignore").read_text() == "*\n"

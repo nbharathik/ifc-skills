@@ -7,7 +7,7 @@ import zipfile
 
 import numpy as np
 import pytest
-from common import SKILLS, TEMP, VERSION, build, house_file, named, quiet
+from common import SKILL, TEMP, VERSION, build, house_file, named, quiet
 
 import ifcopenshell
 import ifcopenshell.api
@@ -29,7 +29,7 @@ import ifcopenshell.util.sequence as sequence_util
 api = ifcopenshell.api
 OLD = VERSION < (0, 9, 0)
 
-# ---- ifc/exporting.md ----------------------------------------------------------------------------
+# ---- share/exporting.md ----------------------------------------------------------------------------
 
 COLUMNS = ["Name", "type.Name", "storey.Name", "Pset_WallCommon.FireRating", "Pset_WallCommon.ThermalTransmittance"]
 
@@ -163,7 +163,7 @@ def test_separator_of_a_returned_sheet():
         ("GlobalId,Name", ","), ("GlobalId\tName", "\t"),
     ):
         assert max(";,\t", key=first_line.count) == expected
-    assert 'max(";,\\t", key=first_line.count)' in (SKILLS / "ifc/exporting.md").read_text(encoding="utf-8")
+    assert 'max(";,\\t", key=first_line.count)' in (SKILL / "share/exporting.md").read_text(encoding="utf-8")
 
 
 def test_the_text_no_is_written_as_true():
@@ -240,7 +240,7 @@ def test_semicolon_sheet_changes_nothing():
     assert not [w for w in model.by_type("IfcWall") if w.Name == "X"]
 
 
-# ---- ifc/issues.md -------------------------------------------------------------------------------
+# ---- check/issues.md -------------------------------------------------------------------------------
 
 
 def test_add_comment_does_nothing():
@@ -307,7 +307,7 @@ def test_ifctester_writes_one_issue_per_element():
     assert len(bcf.bcfxml.load(TEMP / "tester.bcfzip").topics) == 2
 
 
-# ---- ifc/georeferencing.md -----------------------------------------------------------------------
+# ---- measure/georeferencing.md -----------------------------------------------------------------------
 
 
 def test_without_georeferencing_numbers_come_back_unchanged():
@@ -353,7 +353,7 @@ def test_negative_angles():
     assert geolocation.dms2dd(-87, -38, -21, -839999) == pytest.approx(-87.6394, abs=1e-4)
 
 
-# ---- ifc/systems.md ------------------------------------------------------------------------------
+# ---- measure/systems.md ------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("schema", ["IFC2X3", "IFC4", "IFC4X3"])
@@ -397,7 +397,7 @@ def test_zones_are_systems(schema, found):
     assert [e.is_a() for e in model.by_type("IfcSystem")] == found
 
 
-# ---- ifc/time-and-cost.md ------------------------------------------------------------------------
+# ---- measure/time-and-cost.md ------------------------------------------------------------------------
 
 
 def dates(task):

@@ -1,6 +1,6 @@
 ---
 name: ifc
-description: Use for any question or task about IFC files (Industry Foundation Classes, .ifc), openBIM models or buildingSMART standards. Reads, explains, checks, measures, compares, exports, converts, cleans, splits, merges and edits IFC models with IfcOpenShell. Also for the IFC schema, quantity takeoffs, property sets, units, clashes, georeferencing, building services, schedules and costs, BCF issues, bSDD, and checking a model against an IDS file. To build new geometry use ifc-create, to write IDS files ifc-ids, and to remove personal data ifc-anonymise, if they are installed.
+description: Use for any question or task about IFC files (Industry Foundation Classes, .ifc), openBIM models or buildingSMART standards. Measures - counts, properties, quantity takeoffs, units, building services, georeferencing, schedules and costs. Checks - missing data, schema validation, two versions, clashes, BCF issues, and IDS files (.ids), which it runs, reviews or writes from requirements in plain words. Changes - creates new models or geometry, such as a house or an office floor from a description or floor plan, adds walls, doors or rooms, and edits, cleans, splits and merges models. Shares - exports to Excel, and anonymises a model before it leaves the team, removing names, companies, addresses, coordinates and project data (also "anonymize", "scrub", "strip personal data", "GDPR", "DSGVO"). Also explains the IFC schema, property sets and bSDD terms.
 license: MIT
 metadata:
   version: "0.2.0"
@@ -13,9 +13,9 @@ IfcOpenShell against the real file, never from memory and never by reading the
 raw STEP text. The failure to guard against is not "I could not find it". It is
 a confident, well formatted, wrong number.
 
-The other files in this skill's folder are guides for one job each. Read the one
-that *Common tasks* names before you start on that job, and `editing.md` before any
-change. Write routine code yourself, but where a program in `scripts/` does the job,
+The guides in `measure/`, `check/`, `change/` and `share/` are for one job each. Read
+the one that *Common tasks* names before you start on that job, and `change/editing.md`
+before any change. Paths to guides and programs always start at this skill's folder. Write routine code yourself, but where a program in `scripts/` does the job,
 run that: they are tested.
 
 ## Rules for every answer
@@ -44,7 +44,7 @@ script only if asked.
 "How many walls lack a fire rating?" is a question; "add F30 to them" is a
 request. When unsure, treat it as a question.
 
-**Before the first write, read `editing.md` in this skill's folder** and follow
+**Before the first write, read `change/editing.md`** and follow
 it. In short:
 
 1. Work on a copy (`model.edited.ifc`); the original stays untouched until the
@@ -79,30 +79,31 @@ it. In short:
 
 | task | approach |
 |---|---|
-| Answer questions: counts, properties, quantities, materials | *Querying a model* |
-| Explain an IFC class, property set, property or bSDD term | *Looking up IFC names* |
-| Check quality: is this file valid, complete, as required? | health check, schema validation, IDS (*Querying a model*) |
-| Total areas, volumes, lengths, weights | `takeoff.md` and `scripts/takeoff.py` |
-| Measure shapes with code of your own | `geometry.md` |
-| Compare two versions, or show what an edit did | `comparing.md` and `scripts/compare.py` |
+| **Measure** | |
+| Counts, properties, quantities, materials | *Querying a model* |
+| Total areas, volumes, lengths, weights | `measure/takeoff.md` and `scripts/takeoff.py` |
+| Measure shapes with code of your own | `measure/geometry.md` |
+| Ducts, pipes, cables: systems and connections | `measure/systems.md` |
+| Location, map coordinates, north | `measure/georeferencing.md` |
+| Schedules (4D) and costs (5D) | `measure/time-and-cost.md` |
+| **Check** | |
+| Is this file valid, complete, as required? | health check, schema validation, IDS (*Querying a model*) |
+| Write or review IDS files | `check/ids.md` and `scripts/prove_ids.py` |
+| Compare two versions, or show what an edit did | `check/comparing.md` and `scripts/compare.py` |
+| Find clashes, check distances | `check/clashes.md` and `scripts/clash.py` |
+| Write or read issues (BCF) | `check/issues.md` |
+| **Change** | |
+| Change or add data | *Editing a model*, then `change/editing.md` |
+| Build a model or add new geometry | `change/creating.md`, `scripts/example_house.py` and `scripts/check_model.py` |
+| Clean, split or merge models, change units or schema | `change/editing.md`, then `change/cleaning.md` |
+| **Share** | |
+| Remove names, addresses and coordinates | `share/anonymise.md` and `scripts/anonymise.py` |
+| Export a schedule to CSV or Excel, or read one back in | `share/exporting.md` |
+| Highlight elements for the user, read what they selected | *IFC Viewer in the editor* and `share/viewer.md` |
+| **Anywhere** | |
 | Look at the model: 3D view, floor plan, section | `scripts/snapshot.py` (*Looking at the model*) |
-| Change or add data | *Editing a model*, then `editing.md` |
-| Clean, split or merge models, change units or schema | `editing.md`, then `cleaning.md` |
-| Export a schedule to CSV or Excel, or read one back in | `exporting.md` |
-| Write or read issues (BCF) | `issues.md` |
-| Find clashes, check distances | `clashes.md` and `scripts/clash.py` |
-| Location, map coordinates, north | `georeferencing.md` |
-| Ducts, pipes, cables: systems and connections | `systems.md` |
-| Schedules (4D) and costs (5D) | `time-and-cost.md` |
+| Explain an IFC class, property set, property or bSDD term | *Looking up IFC names* |
 | Convert geometry (glTF, OBJ, STEP, SVG plans) | IfcConvert, IfcOpenShell's command-line converter, or `ifcopenshell.geom` |
-| Highlight elements for the user, read what they selected | *IFC Viewer in the editor* |
-| Build a model or add new geometry | the `ifc-create` skill |
-| Write or review IDS files | the `ifc-ids` skill |
-| Remove names, addresses and coordinates before sharing | the `ifc-anonymise` skill |
-
-The last three are separate skills from the same collection
-(https://github.com/nbharathik/ifc-skills). If the one you need is not installed,
-say so, and do the job with IfcOpenShell as far as this skill covers it.
 
 IfcPatch, IfcCSV, IfcTester, `bcf-client` and `ifc5d` are separate installs, and
 IfcConvert is a separate download. Install the version that matches IfcOpenShell,
@@ -158,7 +159,7 @@ def emit(obj):
   run the program in place from the skill folder; if that is blocked too, stay in
   quick mode, which gives the same answers, only more slowly.
 - **The other programs in `scripts/`** (`compare.py`, `takeoff.py`, `clash.py`,
-  `snapshot.py`) open the files themselves. Run them where they are, with the
+  `snapshot.py` and so on) open the files themselves. Run them where they are, with the
   model's path; if that is blocked, copy them to `.ifc-skills/` first.
 
 **When IfcOpenShell does not behave as described.** The library changes between
@@ -207,7 +208,7 @@ hold areas. A high proxy share makes every per-class count a lower bound.
   both.
 - Stored quantities can be nonsense. Before quoting a total over more than a few
   elements, run `scripts/takeoff.py`, which measures the shapes as well and flags
-  what cannot be right (`takeoff.md`).
+  what cannot be right (`measure/takeoff.md`).
 - A quantity's number is its fourth attribute (`q[3]`). Nested
   `IfcPhysicalComplexQuantity` entries (exporters add per-material values) hold
   more quantities in `HasQuantities`.
@@ -264,7 +265,7 @@ no build-up: say so.
 
 **Geometry is the last resort.** Use it only when the file stores nothing
 usable, and say the number was measured. For areas and volumes run
-`scripts/takeoff.py`. Before you write geometry code of your own, read `geometry.md`:
+`scripts/takeoff.py`. Before you write geometry code of your own, read `measure/geometry.md`:
 some calls crash Python, and some shapes come out wrong without a warning. A bounding
 box is not a dimension for anything that is not a box.
 
@@ -351,9 +352,9 @@ data.
 The user may have the model open in the IFC Viewer extension of VS Code, Cursor or a
 similar editor. While it is connected, the folder `.ifc-skills/viewer/` exists at the
 root of the open folder. It belongs to the viewer: change nothing in it except as
-`viewer.md` says.
+`share/viewer.md` says.
 
-Read `viewer.md` if that folder exists, or when the user wants to see something in
+Read `share/viewer.md` if that folder exists, or when the user wants to see something in
 the viewer. It explains how to read the user's selection ("this wall"), how to
 highlight, isolate or open elements, and how the user connects it. The viewer shows;
 the file answers, so never read numbers off the viewer.

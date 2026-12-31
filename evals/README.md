@@ -1,6 +1,6 @@
-# Does an agent do better with the skills?
+# Does an agent do better with the skill?
 
-The tests in `tests/` check the skills themselves. These cases check the effect: an
+The tests in `tests/` check the skill itself. These cases check the effect: an
 agent gets a question about a model with a known answer, once with the plugin and
 once without it, and the final message or the written file is graded.
 
@@ -36,11 +36,11 @@ export PATH=/opt/ifc-evals/bin:$PATH TMPDIR=/opt/ifc-evals/tmp
 claude plugin eval . --scaffold --allow-tools Bash Write Edit --case net-wall-area --runs 1
 ```
 
-Then one skill, or everything. The full suite is 14 cases, 3 runs each, with and
+Then one kind of job, or everything. The full suite is 14 cases, 3 runs each, with and
 without the plugin, so 84 runs:
 
 ```bash
-claude plugin eval . --scaffold --allow-tools Bash Write Edit --tag ifc-ids
+claude plugin eval . --scaffold --allow-tools Bash Write Edit --tag ids
 claude plugin eval . --scaffold --allow-tools Bash Write Edit --max-cost-usd 20
 ```
 
@@ -48,7 +48,7 @@ One run of all 14 cases with the plugin cost about 2 US dollars in December 2026
 
 `--scaffold` lets each case build its model with `make_model.py`. The report shows the
 score with the plugin, without it, and the difference. `skill-fired` tells you whether
-the right skill started; it is shown but not counted.
+the skill started; it is shown but not counted.
 
 The report goes to `evals/results/`, which git ignores. Some accounts also upload it;
 add `--no-publish` to keep it on your computer.

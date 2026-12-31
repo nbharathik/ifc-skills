@@ -1,11 +1,11 @@
-"""What ifc-ids/SKILL.md says about IfcTester is true. See test_facts_core.py."""
+"""What check/ids.md says about IfcTester is true. See test_facts_core.py."""
 
 import json
 import subprocess
 import sys
 
 import pytest
-from common import SKILLS, VERSION, build, house_file
+from common import SKILL, VERSION, build, house_file
 from ifctester import ids
 from ifctester.ids import Attribute, Entity, PartOf, Property, Restriction
 
@@ -140,7 +140,7 @@ def test_the_xml_check_needs_no_network(tmp_path):
         sys.argv = sys.argv[1:]
         runpy.run_path(sys.argv[0], run_name="__main__")"""
     for name, valid in (("good", True), ("bad", False)):
-        program = [str(SKILLS / "ifc-ids/scripts/prove_ids.py"), str(tmp_path / f"{name}.ids"), str(house_file()[0])]
+        program = [str(SKILL / "scripts/prove_ids.py"), str(tmp_path / f"{name}.ids"), str(house_file()[0])]
         done = subprocess.run([sys.executable, "-c", code, *program], capture_output=True, encoding="utf-8")
         assert json.loads(done.stdout)["valid_file"] is valid, done.stderr[-500:]
         assert {line for line in done.stderr.splitlines() if line.startswith("asked")} <= {"asked www.w3.org"}

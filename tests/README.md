@@ -30,7 +30,7 @@ except on Mondays: the weekly run is there to notice a change in the library, an
 tries the programs on a few public models from real software. GitHub switches it off after
 60 days without a commit; the *Actions* page has a button to switch it on again.
 
-Whether an agent gives better answers with the skills is a separate question;
+Whether an agent gives better answers with the skill is a separate question;
 [`evals/`](../evals/README.md) measures it.
 
 ## Publishing a release
@@ -38,7 +38,7 @@ Whether an agent gives better answers with the skills is a separate question;
 `main` is what people install: `npx skills add` and the Claude Code plugin marketplace
 take the files straight from it.
 
-1. On `dev`, set the same version in every `SKILL.md` (`metadata.version`),
+1. On `dev`, set the same version in `skills/ifc/SKILL.md` (`metadata.version`),
    `.claude-plugin/plugin.json`, `CITATION.cff` and `CHANGELOG.md`, and the date in the
    last two. A test checks that the versions match.
 2. Look for changes that were made on `main` and never came to `dev`, because the next

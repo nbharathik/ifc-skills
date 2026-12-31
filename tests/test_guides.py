@@ -11,7 +11,7 @@ import zipfile
 
 import numpy as np
 import pytest
-from common import GUIDES, SKILLS, TEMP, build, code_blocks, house_file, quiet
+from common import GUIDES, SKILL, TEMP, build, code_blocks, house_file, quiet
 
 import ifcopenshell
 import ifcopenshell.util.element as element_util
@@ -22,7 +22,7 @@ USED = set()
 
 def block(guide, containing):
     """The one Python block of a guide that contains this text."""
-    path = SKILLS / guide
+    path = SKILL / guide
     found = [b for b in code_blocks(path) if containing in b]
     assert len(found) == 1, f"{len(found)} blocks in {guide} contain {containing!r}"
     USED.add(found[0])
@@ -46,7 +46,7 @@ def test_script_header():
     path, _ = house_file()
     script = TEMP / "header.py"
     script.write_text(
-        block("ifc/SKILL.md", "# prelude") + "\nemit({'walls': len(model.by_type('IfcWall')), 'ü': 1})\n",
+        block("SKILL.md", "# prelude") + "\nemit({'walls': len(model.by_type('IfcWall')), 'ü': 1})\n",
         encoding="utf-8",
     )
     done = subprocess.run([sys.executable, str(script), path], capture_output=True, text=True, encoding="utf-8")
@@ -70,7 +70,7 @@ def test_script_header():
 def test_unit_helper(prefix, name, expected):
     import ifcopenshell.util.unit as unit_util
 
-    si_factor = run(block("ifc/SKILL.md", "def si_factor"), unit_util=unit_util)["si_factor"]
+    si_factor = run(block("SKILL.md", "def si_factor"), unit_util=unit_util)["si_factor"]
     unit = ifcopenshell.file(schema="IFC4").create_entity("IfcSIUnit", Prefix=prefix, Name=name)
     assert si_factor(unit) == pytest.approx(expected, rel=1e-12)
     assert si_factor(None) == 1
@@ -80,7 +80,7 @@ def test_unit_helper_with_feet():
     import ifcopenshell.api.unit
     import ifcopenshell.util.unit as unit_util
 
-    si_factor = run(block("ifc/SKILL.md", "def si_factor"), unit_util=unit_util)["si_factor"]
+    si_factor = run(block("SKILL.md", "def si_factor"), unit_util=unit_util)["si_factor"]
     model, _ = build(bare=True)
     for name, expected in (("foot", 0.3048), ("square foot", 0.09290304), ("cubic foot", 0.028316846592)):
         assert si_factor(ifcopenshell.api.unit.add_conversion_based_unit(model, name=name)) == pytest.approx(
@@ -92,7 +92,7 @@ def test_unit_helper_with_feet():
 def test_takeoff_writes_quantities(unit):
     model, facts = build(unit=unit, bare=True)
     walls = model.by_type("IfcWall")
-    results = run(block("ifc/takeoff.md", "ifc5d"), model=model, elements=walls)["results"]
+    results = run(block("measure/takeoff.md", "ifc5d"), model=model, elements=walls)["results"]
     assert len(results) == len(walls)
     area = sum(element_util.get_pset(w, "Qto_WallBaseQuantities", "NetSideArea") for w in walls)
     assert area == pytest.approx(facts["true_net_side_area"], abs=0.01)
@@ -101,7 +101,7 @@ def test_takeoff_writes_quantities(unit):
 def test_cleaning_runs_a_recipe():
     model, _ = build(bare=True)
     before = len(model.by_type("IfcWallType"))
-    result = run(block("ifc/cleaning.md", "MergeDuplicateTypes"), model=model)["fixed"]
+    result = run(block("change/cleaning.md", "MergeDuplicateTypes"), model=model)["fixed"]
     assert len(result.by_type("IfcWallType")) == before  # the house has no duplicates
     assert ifcopenshell.open(str(TEMP / "model.edited.ifc")).by_type("IfcWall")
 
@@ -111,7 +111,7 @@ def test_cleaning_zips_a_model():
     folder.mkdir()
     model, _ = build(bare=True)
     model.write(str(folder / "model.ifc"))
-    run(block("ifc/cleaning.md", "zipfile"), folder)
+    run(block("change/cleaning.md", "zipfile"), folder)
     assert sorted(p.name for p in folder.iterdir()) == ["model.ifc", "model.ifczip"]
     assert zipfile.ZipFile(folder / "model.ifczip").namelist() == ["model.ifc"]
     assert (folder / "model.ifczip").stat().st_size < 0.35 * (folder / "model.ifc").stat().st_size
@@ -122,7 +122,7 @@ def test_exporting_writes_a_sheet():
     import openpyxl
 
     model, _ = build(bare=True)
-    names = run(block("ifc/exporting.md", "IfcCsv()"), model=model, elements=model.by_type("IfcWall"))
+    names = run(block("share/exporting.md", "IfcCsv()"), model=model, elements=model.by_type("IfcWall"))
     rows = list(openpyxl.load_workbook(TEMP / "walls.xlsx").active.values)
     assert (
         rows[0] == ("GlobalId", "class", "Name", "type.Name", "storey.Name", "Pset_WallCommon.FireRating")
@@ -139,7 +139,7 @@ def test_issues(version):
     path, facts = house_file()
     model = ifcopenshell.open(path)
     walls = [model.by_guid(g) for g in facts["walls_without_fire_rating"]]
-    write, picture = block("ifc/issues.md", "create_new"), block("ifc/issues.md", "snapshot")
+    write, picture = block("check/issues.md", "create_new"), block("check/issues.md", "snapshot")
     if version == "v3":
         write = write.replace("bcf.v2", "bcf.v3")
         first, comment = picture.split("  # in 3.0: ")
@@ -164,7 +164,7 @@ def test_issues(version):
 
 def test_georeferencing_place_name():
     to_place = run(
-        block("ifc/georeferencing.md", "pyproj"), crs_name="EPSG:25833", easting=312700.0, northing=5997300.0
+        block("measure/georeferencing.md", "pyproj"), crs_name="EPSG:25833", easting=312700.0, northing=5997300.0
     )
     assert to_place["longitude"] == pytest.approx(12.13, abs=0.02) and to_place["latitude"] == pytest.approx(
         54.09, abs=0.02
@@ -175,7 +175,7 @@ def test_georeferencing_place_name():
 @pytest.mark.parametrize("unit", ["mm", "m"])
 def test_georeferencing_writes(schema, unit):
     model, _ = build(schema, unit, bare=True)
-    code = block("ifc/georeferencing.md", "add_georeferencing")
+    code = block("measure/georeferencing.md", "add_georeferencing")
     if schema == "IFC2X3":  # "In IFC2X3 leave out MapUnit"
         code = code.replace(', "MapUnit": metre', "")
         assert "MapUnit" not in code
@@ -190,14 +190,14 @@ def test_georeferencing_writes(schema, unit):
 
 
 def test_ids_template():
-    names = run(block("ifc-ids/SKILL.md", "get_template"))["names"]
+    names = run(block("check/ids.md", "get_template"))["names"]
     assert names["FireRating"] == "IfcLabel" and names["ThermalTransmittance"] == "IfcThermalTransmittanceMeasure"
 
 
 def test_ids_file():
     import ifctester.ids
 
-    run(block("ifc-ids/SKILL.md", "set_usage"))
+    run(block("check/ids.md", "set_usage"))
     rules = ifctester.ids.open(str(TEMP / "fire-safety.ids"), validate=True)
     quiet(rules.validate, ifcopenshell.open(house_file()[0]))
     (spec,) = rules.specifications

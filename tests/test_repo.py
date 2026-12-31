@@ -7,10 +7,11 @@ import re
 import subprocess
 
 import pytest
-from common import GUIDES, ROOT, SKILLS, code_blocks
+from common import GUIDES, ROOT, SKILL, code_blocks
 
-SKILL_FILES = sorted(SKILLS.glob("*/SKILL.md"))
-PROGRAMS = sorted(SKILLS.glob("*/scripts/*.py"))
+PROGRAMS = sorted(SKILL.glob("scripts/*.py"))
+CATEGORIES = ("measure", "check", "change", "share")
+LONG = {"creating.md": 180, "ids.md": 180, "anonymise.md": 130}  # whole jobs of their own
 
 
 def frontmatter(path):
@@ -20,17 +21,22 @@ def frontmatter(path):
     return fields
 
 
-@pytest.mark.parametrize("path", SKILL_FILES, ids=lambda p: p.parent.name)
-def test_frontmatter(path):
-    fields = frontmatter(path)
-    assert fields["name"] == path.parent.name
+def test_there_is_one_skill_with_four_categories():
+    assert [p.name for p in SKILL.parent.iterdir()] == ["ifc"] and not list(SKILL.glob("*/SKILL.md"))
+    assert {p.name for p in SKILL.iterdir() if p.is_dir()} == {*CATEGORIES, "scripts"}
+    assert [p.name for p in SKILL.glob("*.md")] == ["SKILL.md"]
+
+
+def test_frontmatter():
+    fields = frontmatter(SKILL / "SKILL.md")
+    assert fields["name"] == SKILL.name
     assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fields["name"]) and len(fields["name"]) <= 64
     assert 50 < len(fields["description"]) <= 1024 and not re.search(r"[<>]", fields["description"])
     assert fields["license"] == "MIT"
 
 
 def test_one_version_everywhere():
-    versions = {str(p.relative_to(ROOT)): frontmatter(p)["version"] for p in SKILL_FILES}
+    versions = {"SKILL.md": frontmatter(SKILL / "SKILL.md")["version"]}
     versions["plugin.json"] = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
     versions["CITATION.cff"] = re.search(
         r"^version: (\S+)$", (ROOT / "CITATION.cff").read_text(encoding="utf-8"), re.M
@@ -50,31 +56,28 @@ def test_manifests():
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_guides_stay_short(path):
     lines = len(path.read_text(encoding="utf-8").splitlines())
-    assert lines < (400 if path.name == "SKILL.md" else 100)
+    assert lines < (400 if path.name == "SKILL.md" else LONG.get(path.name, 100))
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_file_a_guide_mentions_exists(path):
+    """An agent reads one guide after the other, so each name of a guide says in which folder it is."""
     text = path.read_text(encoding="utf-8")
-    places = [path.parent, SKILLS / "ifc"]
-    for name in set(re.findall(r"`([\w-]+\.md)`", text)):
-        assert any((place / name).exists() for place in places), name
+    for name in set(re.findall(r"`([\w/-]+\.md)`", text)):
+        assert (SKILL / name).exists(), name
     for name in set(re.findall(r"\b(\w+\.py)\b", text)):
-        if name not in ("ifcs.py",):  # copied into the user's project
-            assert any((place / "scripts" / name).exists() for place in places), name
-    for skill in set(re.findall(r"`(ifc-[a-z]+)`", text)):
-        assert (SKILLS / skill / "SKILL.md").exists(), skill
+        assert (SKILL / "scripts" / name).exists(), name
 
 
-def test_every_guide_is_listed_in_the_skill():
-    text = (SKILLS / "ifc/SKILL.md").read_text(encoding="utf-8")
-    missing = [p.name for p in (SKILLS / "ifc").glob("*.md") if p.name != "SKILL.md" and f"`{p.name}`" not in text]
-    assert not missing
+def test_every_guide_and_program_is_listed_in_the_skill():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert not [p.name for p in GUIDES if p.name != "SKILL.md" and f"`{p.parent.name}/{p.name}`" not in text]
+    assert not [p.name for p in PROGRAMS if f"`scripts/{p.name}`" not in text]
 
 
-def test_readme_lists_every_skill():
+def test_readme_names_every_category():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert not [p.parent.name for p in SKILL_FILES if f"`{p.parent.name}`" not in text]
+    assert not [name for name in CATEGORIES if f"**[{name.title()}](skills/ifc/{name})**" not in text]
 
 
 @pytest.mark.parametrize("name", ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"])
@@ -90,7 +93,7 @@ def test_punctuation(path):
     assert not re.search("[\u2014\u00b7]", path.read_text(encoding="utf-8")), "no em dashes or middle dots"
 
 
-@pytest.mark.parametrize("path", PROGRAMS, ids=lambda p: f"{p.parent.parent.name}/{p.name}")
+@pytest.mark.parametrize("path", PROGRAMS, ids=lambda p: p.name)
 def test_programs_explain_themselves(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     assert path.name in (ast.get_docstring(tree) or ""), "the docstring shows how to run it"
@@ -107,7 +110,7 @@ def test_unit_helper_is_the_same_everywhere():
     sources = {
         p.name: p.read_text(encoding="utf-8") for p in PROGRAMS if "def si_factor" in p.read_text(encoding="utf-8")
     }
-    sources["SKILL.md"] = next(b for b in code_blocks(SKILLS / "ifc/SKILL.md") if "def si_factor" in b)
+    sources["SKILL.md"] = next(b for b in code_blocks(SKILL / "SKILL.md") if "def si_factor" in b)
     assert len(sources) >= 3
     bodies = set()
     for source in sources.values():

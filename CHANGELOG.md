@@ -1,18 +1,15 @@
 # Changelog
 
-## 0.2.0 (2026-12-30)
+## 0.2.0 (2026-12-31)
 
-**New skills**
+**New**
 
-- `ifc-create`: build new geometry, with a tested example house and a checker for
-  the mistakes viewers do not show.
-- `ifc-ids`: write IDS files from requirements, with a program that proves each rule
-  can pass and fail.
-- `ifc-anonymise`: remove personal and project data, with a proof that it is gone and
-  a list of what a person still has to look at.
-
-**New in `ifc`**
-
+- Create: build new geometry, with a tested example house and a checker for the mistakes
+  viewers do not show.
+- IDS: write IDS files from requirements, with a program that proves each rule can pass
+  and fail.
+- Anonymise: remove personal and project data, with a proof that it is gone and a list of
+  what a person still has to look at.
 - Guides for takeoffs, comparing versions, cleaning, spreadsheets, BCF issues,
   clashes, georeferencing, building services, and schedules and costs.
 - Programs: `compare.py` lists what changed between two versions. `takeoff.py`
@@ -21,6 +18,8 @@
   model without a viewer.
 - Every program refuses a model that was cut off or in which IfcOpenShell reports lines
   that it cannot read, and never writes over the model it reads.
+- It is still one skill, `ifc`. Its guides are sorted into `measure/`, `check/`,
+  `change/` and `share/`.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 
 **Corrected**

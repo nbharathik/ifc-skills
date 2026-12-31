@@ -82,10 +82,10 @@ def change(old, new, **options):
     from common import program
 
     old, new = (m if isinstance(m, str) else save(m, f"{n}.ifc") for n, m in (("change-old", old), ("change-new", new)))
-    return program("ifc", "compare").compare(old, new, **options)
+    return program("compare").compare(old, new, **options)
 
 
-# ---- ifc/SKILL.md and ifc/geometry.md ------------------------------------------------------------
+# ---- SKILL.md and measure/geometry.md ------------------------------------------------------------
 
 
 def test_unit_scale_is_for_lengths_only():
@@ -437,7 +437,7 @@ def test_ids_report():
     assert len(failed) == 2 and all(f["global_id"] and f["reason"] for f in failed)
 
 
-# ---- ifc/editing.md ------------------------------------------------------------------------------
+# ---- change/editing.md ------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("schema", ["IFC2X3", "IFC4"])
@@ -584,7 +584,7 @@ def test_a_new_classification_makes_an_ifc2x3_file_invalid(schema, found):
     assert ifcopenshell.util.classification.get_classification(reference) == system
 
 
-# ---- ifc/comparing.md ----------------------------------------------------------------------------
+# ---- check/comparing.md ----------------------------------------------------------------------------
 
 
 def test_ifcdiff_with_its_defaults_misses_changes():
@@ -619,7 +619,7 @@ def test_ifcdiff_with_its_defaults_misses_changes():
         assert differences(lambda m: None, relationships=["container"]) > 10, "identical files, everything changed"
 
 
-# ---- ifc/takeoff.md ------------------------------------------------------------------------------
+# ---- measure/takeoff.md ------------------------------------------------------------------------------
 
 
 def test_quantify_multiplies_layered_walls_and_skips_elements():
@@ -646,11 +646,11 @@ def test_quantify_multiplies_layered_walls_and_skips_elements():
     assert column not in results, "no rule for proxies"
     from common import program
 
-    rows, _ = program("ifc", "takeoff").takeoff(save(model, "layers.ifc"), "IfcWall")
+    rows, _ = program("takeoff").takeoff(save(model, "layers.ifc"), "IfcWall")
     assert next(r for r in rows if r["name"] == "Wall 1 North")["measured Area"] == pytest.approx(27.0, abs=0.01)
 
 
-# ---- ifc/cleaning.md -----------------------------------------------------------------------------
+# ---- change/cleaning.md -----------------------------------------------------------------------------
 
 
 def test_merge_duplicate_types():

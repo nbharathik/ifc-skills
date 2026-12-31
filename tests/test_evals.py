@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 import pytest
-from common import ROOT, SKILLS, program, quiet
+from common import ROOT, SKILL, program, quiet
 
 import ifcopenshell
 
@@ -67,8 +67,7 @@ def test_case_is_complete(case):
     fired = kinds.get("skill-fired") or kinds.get("no-skill-fired")
     assert fired["tool"] == "Skill" and len(kinds) >= 2
     if "skill-fired" in kinds:
-        skill = re.search(r"\?:\[\\w-\]\+:\)\?([\w-]+)", fired["input_match"]).group(1)
-        assert (SKILLS / skill / "SKILL.md").exists() and f"tags: [{skill}]" in head
+        assert fired["input_match"].endswith(')?ifc"') and "tags: [ifc" in head
     else:
         assert (fired["min"], fired["max"], fired["arm"]) == ("0", "0", "both")
     if "model.ifc" in body or "old.ifc" in body:
@@ -128,7 +127,7 @@ def test_expected_answers_are_true(tmp_path):
         folder.mkdir()
         return scaffold(case, folder)
 
-    takeoff, compare = program("ifc", "takeoff").takeoff, program("ifc", "compare").compare
+    takeoff, compare = program("takeoff").takeoff, program("compare").compare
     total = lambda case, cls, name: takeoff(str(files(case) / "model.ifc"), cls)[1]["totals"][name]["total"]
     assert total("net-wall-area", "IfcWall", "measured Area") == pytest.approx(198.15, abs=0.01)
     assert total("area-in-square-millimetres", "IfcWall", "stored NetSideArea") == pytest.approx(107.07, abs=0.01)
@@ -152,7 +151,7 @@ def test_anonymise_graders(tmp_path):
     assert [k for k, v in before.items() if v] == ["building-stays", "ordinary-data-stays"], (
         "the original fails all the others"
     )
-    program("ifc-anonymise", "anonymise").clean(
+    program("anonymise").clean(
         str(folder / "model.ifc"), str(folder / "shared.ifc"), terms=["Lindenhof"]
     )
     assert all(verdicts("anonymise", folder=folder).values())
@@ -197,10 +196,10 @@ def test_ids_graders(tmp_path):
 
 
 def test_shed_graders(tmp_path):
-    """A shed built with the helpers of ifc-create passes, and its walls have the volume we expect."""
+    """A shed built with the helpers of example_house.py passes, and its walls have the volume we expect."""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("shed_builder", SKILLS / "ifc-create/scripts/example_house.py")
+    spec = importlib.util.spec_from_file_location("shed_builder", SKILL / "scripts/example_house.py")
     house = importlib.util.module_from_spec(spec)
     quiet(spec.loader.exec_module, house)
     before = {w.GlobalId for w in house.model.by_type("IfcWall")}

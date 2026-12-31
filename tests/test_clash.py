@@ -8,7 +8,7 @@ import re
 import numpy as np
 import pytest
 from common import (
-    SKILLS, bench, box, command, drawn, faces, house_file, named, old_services, program, quiet, rectangle, save,
+    SKILL, bench, box, command, drawn, faces, house_file, named, old_services, program, quiet, rectangle, save,
 )
 from models import matrix
 
@@ -34,7 +34,7 @@ DUCTS = {  # name: position, size, what it does to a wall of 4 x 0.2 x 2.7 m, sh
 
 def clash(*arguments, **options):
     """What the program says about each pair: {(name of a, name of b): row}, and its summary."""
-    rows, report = quiet(program("ifc", "clash").clash, *arguments, **options)
+    rows, report = quiet(program("clash").clash, *arguments, **options)
     return {(row["a_name"], row["b_name"]): row for row in rows}, report
 
 
@@ -223,7 +223,7 @@ def test_the_distance_to_round_pipes():
 
 def test_the_functions_of_the_library_miss_clashes():
     """20 ducts go through three walls each, 1 km from the origin, and one lies inside a wall."""
-    b, place, tool = bench(), matrix(1000, 2000, 300), program("ifc", "clash")
+    b, place, tool = bench(), matrix(1000, 2000, 300), program("clash")
     walls = [b.box(b.make("IfcWall", f"Wall {i}", b.storey, place @ matrix(0, 3 * i)), 12, 0.2, 2.7) for i in range(3)]
     ducts = [
         b.box(b.make("IfcDuctSegment", f"Duct {i}", b.storey, place @ matrix(0.3 + 0.55 * i, -0.5, 0.2 + 0.1 * i)),
@@ -245,7 +245,7 @@ def test_the_functions_of_the_library_miss_clashes():
 
 def test_clash_program(tmp_path):
     (first, facts), (second, others) = house_file("IFC4", "mm"), house_file("IFC4", "m")
-    tool = SKILLS / "ifc/scripts/clash.py"
+    tool = SKILL / "scripts/clash.py"
     done = command(tool, first, "IfcWall", second, "IfcDuctSegment", "--out", "clashes.csv", folder=tmp_path)
     report = json.loads(done.stdout)
     assert (report["results"], report["pairs_not_shown"]) == ({"clash": facts["clash_count_duct_wall"]}, 0)
@@ -269,7 +269,7 @@ def test_clash_program(tmp_path):
 def test_clash_finds_the_ducts_of_an_ifc2x3_file():
     """With the query from the guide. The class that the query names does not exist in this schema."""
     path = old_services()
-    (query,) = re.findall(r"`'(.*query:.*)'`", (SKILLS / "ifc/clashes.md").read_text(encoding="utf-8"))
+    (query,) = re.findall(r"`'(.*query:.*)'`", (SKILL / "check/clashes.md").read_text(encoding="utf-8"))
     found, report = clash(path, "IfcWall", path, query)
     assert sorted(b for _, b in found) == ["duct fitting", "duct segment"] and report["notes"] == []
     found, report = clash(path, "IfcWall", path, f'{query} + IfcDuctSilencer, !IfcValve, Name="a, IfcWal"')

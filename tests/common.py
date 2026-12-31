@@ -18,8 +18,8 @@ with contextlib.redirect_stdout(io.StringIO()):  # IfcOpenShell prints a note wh
     import models
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = ROOT / "skills"
-GUIDES = sorted(SKILLS.glob("*/*.md"))
+SKILL = ROOT / "skills/ifc"
+GUIDES = sorted(SKILL.rglob("*.md"))
 SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3")
 VERSION = tuple(int(part) for part in ifcopenshell.version.split(".")[:3])  # (0, 8, 5)
 TEMP = pathlib.Path(tempfile.mkdtemp(prefix="ifc-skills-"))
@@ -56,10 +56,10 @@ def save(model, name):
 
 
 @functools.lru_cache(maxsize=None)
-def program(skill, name):
-    """Import one of the programs that ship with a skill, without running it."""
-    path = SKILLS / skill / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"{skill.replace('-', '_')}_{name}", path)
+def program(name):
+    """Import one of the programs that ship with the skill, without running it."""
+    path = SKILL / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"ifc_{name}", path)
     module = importlib.util.module_from_spec(spec)
     quiet(spec.loader.exec_module, module)
     return module

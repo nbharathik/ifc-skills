@@ -1,4 +1,4 @@
-"""What ifc-create/SKILL.md says about the IfcOpenShell API is true. See test_facts_core.py."""
+"""What change/creating.md says about the IfcOpenShell API is true. See test_facts_core.py."""
 
 import math
 

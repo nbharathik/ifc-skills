@@ -13,7 +13,7 @@ import models
 import numpy as np
 import pytest
 from common import (
-    LEFTOVER, SCHEMAS, SKILLS, TEMP, add_ring, bench, box, build, command, cut_cabinets, drawn, faces, house_file,
+    LEFTOVER, SCHEMAS, SKILL, TEMP, add_ring, bench, box, build, command, cut_cabinets, drawn, faces, house_file,
     make_odd, named, old_services, prism, program, quiet, rectangle, save,
 )
 
@@ -35,7 +35,7 @@ import ifcopenshell.util.element as element_util
 import ifcopenshell.util.placement as placement_util
 
 api = ifcopenshell.api
-compare, takeoff = program("ifc", "compare").compare, program("ifc", "takeoff").takeoff
+compare, takeoff = program("compare").compare, program("takeoff").takeoff
 
 
 # ---- compare.py: one planted change at a time ----------------------------------------------------
@@ -331,7 +331,7 @@ def test_compare_on_the_command_line():
     set_property(model, model.by_guid(facts["guids"]["column"]), "Notes", {f"Note {n}": "new" for n in range(9)})
     for wall in model.by_type("IfcWall"):
         move(model, wall, 5)
-    done = command(SKILLS / "ifc/scripts/compare.py", path, save(model, "many.ifc"), "--out", out, "--limit", 20)
+    done = command(SKILL / "scripts/compare.py", path, save(model, "many.ifc"), "--out", out, "--limit", 20)
     printed, written = json.loads(done.stdout), json.loads(out.read_text(encoding="utf-8"))
     assert [i["class"] for i in printed["changed_items"]] == ["IfcWall"] * 9 + ["IfcColumn"], "what moved comes first"
     assert len(printed["changed_items"][-1].pop("changes")) == 5 and len(written["changed_items"][-1]["changes"]) == 9
@@ -341,7 +341,7 @@ def test_compare_on_the_command_line():
 def test_compare_trusts_the_definition_more_than_the_mesh(monkeypatch):
     """IfcOpenShell can mesh the same curved member differently in every run. That is no change to the model."""
     path, _ = house_file()
-    model_class, runs = program("ifc", "compare").Model, iter((1.0, 1.1))
+    model_class, runs = program("compare").Model, iter((1.0, 1.1))
     measure = model_class.measure
 
     def restless(self):
@@ -681,7 +681,7 @@ def test_takeoff_groups():
     assert count("Pset_WallCommon.FireRating") == {"F90": 7, "no value": 2}
     assert count("name", "IfcSpace") == {"G.01 Büro Müller": 1, "G.02 Living": 1}
     with pytest.raises(argparse.ArgumentTypeError, match="Pset_WallCommon.FireRating"):
-        program("ifc", "takeoff").grouping("colour")
+        program("takeoff").grouping("colour")
 
 
 def test_takeoff_shows_the_largest_groups_first():
@@ -1073,7 +1073,7 @@ def test_takeoff_counts_no_volume_when_the_engine_loses_a_part(monkeypatch):
     b = bench()
     drawn(b, "IfcFurniture", "whole", rectangle(0, 0, 1, 1), rectangle(2, 0, 3, 1), height=1.0)
     b.done()
-    path, helper = save(b.m, "parts.ifc"), program("ifc", "takeoff")
+    path, helper = save(b.m, "parts.ifc"), program("takeoff")
     assert takeoff(path, "IfcFurniture")[0][0]["measured Volume"] == 2.0
     draw = helper.shapes
 
@@ -1146,7 +1146,7 @@ def test_answers_are_json_even_when_the_engine_talks():
     b.done()
     path = save(b.m, "tapered.ifc")
     for name, *arguments in (("takeoff", path, "IfcColumn"), ("compare", path, path)):
-        done = subprocess.run([sys.executable, str(SKILLS / f"ifc/scripts/{name}.py"), *arguments], capture_output=True)
+        done = subprocess.run([sys.executable, str(SKILL / f"scripts/{name}.py"), *arguments], capture_output=True)
         assert done.returncode == 0 and json.loads(done.stdout), done.stderr
 
 
@@ -1154,7 +1154,7 @@ def test_takeoff_writes_one_row_per_element():
     path, _ = house_file()
     out = TEMP / "rows.csv"
     done = subprocess.run(
-        [sys.executable, str(SKILLS / "ifc/scripts/takeoff.py"), path, "IfcWall", "--by", "storey", "--out", str(out)],
+        [sys.executable, str(SKILL / "scripts/takeoff.py"), path, "IfcWall", "--by", "storey", "--out", str(out)],
         capture_output=True,
         text=True,
         encoding="utf-8",

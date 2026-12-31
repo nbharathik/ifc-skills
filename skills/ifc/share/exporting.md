@@ -66,7 +66,7 @@ the edited ones:
 5. For each changed column decide where the value lives. If it comes from the type
    and every element of that type was changed alike, change the type. If only some
    were, set it on those elements and say so.
-6. Propose, then apply with the API as in `editing.md`: `pset.edit_pset` for
+6. Propose, then apply with the API as in `change/editing.md`: `pset.edit_pset` for
    properties, `spatial.assign_container` to move an element to another storey,
    `type.assign_type` to give it another type.
 7. Run `scripts/compare.py`. The changed cells and the reported changes must match.

@@ -24,7 +24,7 @@ import ifctester.ids
 import ifctester.reporter
 import pyproj
 import pytest
-from common import GUIDES, SKILLS, quiet
+from common import GUIDES, SKILL, quiet
 
 import ifcopenshell
 import ifcopenshell.api
@@ -207,9 +207,8 @@ def test_attribute_names(path):
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_functions_and_arguments(path):
     known = set()  # names that belong to our own programs: report keys, options, helper functions
-    for folder in {path.parent, SKILLS / "ifc"}:
-        for file in folder.glob("scripts/*.py"):
-            known |= set(re.findall(r"\w+", file.read_text(encoding="utf-8")))
+    for file in SKILL.glob("scripts/*.py"):
+        known |= set(re.findall(r"\w+", file.read_text(encoding="utf-8")))
     for block in re.findall(r"```.*?```", path.read_text(encoding="utf-8"), re.S):
         known |= set(re.findall(r"\w+", block))
     wrong = []

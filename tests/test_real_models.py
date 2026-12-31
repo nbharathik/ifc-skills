@@ -37,14 +37,14 @@ def path(request):
 
 
 def test_a_file_equals_itself(path):
-    report = program("ifc", "compare").compare(path, path)
+    report = program("compare").compare(path, path)
     assert (report["added"], report["deleted"], report["changed"], report["types"]["changed"]) == (0, 0, 0, 0)
 
 
 def test_shapes_are_complete_or_reported(path):
     """The faster engine leaves things out and says nothing. The takeoff must find the same surface as the default
     engine, or give no volume. Bodies that are written several times count once."""
-    helper, model, settings = program("ifc", "takeoff"), ifcopenshell.open(path), ifcopenshell.geom.settings()
+    helper, model, settings = program("takeoff"), ifcopenshell.open(path), ifcopenshell.geom.settings()
     elements = [e for e in model.by_type("IfcElement") if e.Representation and not e.is_a("IfcFeatureElement")]
     elements = elements[:: max(1, len(elements) // 100)]
     found = helper.measure(model, elements, collections.defaultdict(dict), unit_util.calculate_unit_scale(model))
@@ -66,14 +66,14 @@ def test_shapes_are_complete_or_reported(path):
 
 def test_takeoff(path):
     for ifc_class in ("IfcWall", "IfcSlab", "IfcFlowSegment"):
-        rows, report = program("ifc", "takeoff").takeoff(path, ifc_class)
+        rows, report = program("takeoff").takeoff(path, ifc_class)
         assert len(rows) == report["elements"] and sum(g["count"] for g in report["groups"]) == len(rows)
 
 
 def test_clash(path):
     """Two ways to look at it: what shares space with something, by the program, also touches it or lies inside it, by
     the functions of the library."""
-    tool, model = program("ifc", "clash"), ifcopenshell.open(path)
+    tool, model = program("clash"), ifcopenshell.open(path)
     query = "IfcWall, IfcSlab, IfcFlowSegment"
     shapes = list(tool.world_shapes(model, tool.selector.filter_elements(model, query)).values())
     if not shapes:
@@ -90,7 +90,7 @@ def test_clash(path):
 
 
 def test_anonymise(path):
-    report = program("ifc-anonymise", "anonymise").clean(path, str(TEMP / "anonymous.ifc"))
+    report = program("anonymise").clean(path, str(TEMP / "anonymous.ifc"))
     assert report["still_present"] == {} and report["before"] == report["after"]
 
 
@@ -99,5 +99,5 @@ def test_snapshot(path):
     if not [e for e in model.by_type("IfcElement") if e.Representation]:
         pytest.skip("nothing to draw")
     out = TEMP / "real.png"
-    quiet(program("ifc", "snapshot").draw, model, str(out))
+    quiet(program("snapshot").draw, model, str(out))
     assert out.stat().st_size > 2000

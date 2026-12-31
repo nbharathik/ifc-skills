@@ -47,7 +47,7 @@ Functions in `ifcopenshell.util.system`: `get_system_elements(system)`,
   metres gives a 25 mm pipe the `Diameter` 0.082, in feet. Compare it with `Size` or the
   shape.
 
-**Changing systems** is an edit (`editing.md`). `ifcopenshell.api.system` has
+**Changing systems** is an edit (`change/editing.md`). `ifcopenshell.api.system` has
 `add_system` (use `ifc_class="IfcDistributionSystem"`, or `IfcSystem` in IFC2X3),
 `assign_system`, `add_port`, `connect_port(port1=, port2=, direction=)` and
 `disconnect_port`. Place ports where the parts really meet, and check the walk

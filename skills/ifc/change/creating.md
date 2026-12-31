@@ -1,25 +1,10 @@
----
-name: ifc-create
-description: Use to create new IFC models or geometry, such as a house, an office floor, a test model or a building from a description or floor plan, and to add new walls, slabs, roofs, stairs, doors, windows or rooms to an existing IFC model. For questions about a model and all other changes to it use the ifc skill.
-license: MIT
-metadata:
-  version: "0.2.0"
----
-
 # Creating IFC models
+
+Part of the `ifc` skill. Read this before building a new model, or adding walls, slabs,
+roofs, stairs, doors, windows or rooms to an existing one.
 
 A generated model can open in every viewer and still be wrong: a door 24 cm wide,
 walls that overlap at each corner, an opening that cuts nothing.
-
-This skill is part of ifc-skills and works together with the `ifc` skill in the
-folder next to it. If that folder is missing, leave out the pictures and say so.
-
-## Setup
-
-Python 3.10+ and IfcOpenShell 0.8.4 or later, below 0.10. If
-`python -c "import ifcopenshell; print(ifcopenshell.version)"` fails, ask the user
-to run `python -m pip install "ifcopenshell>=0.8.4,<0.10" pytest` and stop. Keep
-scripts in `.ifc-skills/` in the project, with a `.gitignore` containing `*`.
 
 Write IFC4 unless the user needs something else.
 
@@ -118,14 +103,13 @@ Slabs need openings too, for stairs and shafts.
 - A colour on a material shows only on elements made of that one material. For
   layered elements put the style on the shape:
   `style.assign_representation_styles(shape_representation=..., styles=[style])`.
-- Property and quantity names: look them up, as described in the `ifc` skill.
-  Do not invent fire ratings, U-values or costs. Leave out what the user did not
+- Property and quantity names: look them up (`SKILL.md`, *Looking up IFC
+  names*). Do not invent fire ratings, U-values or costs. Leave out what the user did not
   give, or mark it clearly as an assumption.
 
 ## Adding to an existing model
 
-Read `editing.md` in the `ifc` skill first: work on a copy, propose before you
-write, and run `compare.py` afterwards. It must show your new elements and nothing
+Read `change/editing.md` first: work on a copy, propose before you write, and run `compare.py` afterwards. It must show your new elements and nothing
 else.
 
 - Use the file's units, storeys, types and materials. A door type has its own zero
@@ -151,9 +135,9 @@ has `NumberOfRiser`, and a style has no `Transparency`.
 ## Check and look
 
 ```text
-python <this folder>/scripts/check_model.py model.ifc
-python <ifc skill folder>/scripts/snapshot.py model.ifc out.png --view iso --colours model
-python <ifc skill folder>/scripts/snapshot.py model.ifc plan.png --view top --storey "Ground Floor" --cut 1.2
+python <skill folder>/scripts/check_model.py model.ifc
+python <skill folder>/scripts/snapshot.py model.ifc out.png --view iso --colours model
+python <skill folder>/scripts/snapshot.py model.ifc plan.png --view top --storey "Ground Floor" --cut 1.2
 ```
 
 The other views are `iso-back`, `north`, `south`, `east` and `west`.
@@ -167,7 +151,7 @@ the slab or of its neighbour. And only the picture and the numbers say that the 
 is what the user asked for.
 
 Finally read a few totals back from the file (floor area, wall area with
-`takeoff.py` from the `ifc` skill, number of elements per class) and compare them
+`scripts/takeoff.py`, number of elements per class) and compare them
 with your own sums from step 1.
 
 In a script of your own, keep the shape in a variable:

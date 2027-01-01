@@ -7,18 +7,18 @@ import re
 import subprocess
 
 import pytest
+import yaml
 from common import GUIDES, ROOT, SKILL, code_blocks
 
 PROGRAMS = sorted(SKILL.glob("scripts/*.py"))
 CATEGORIES = ("measure", "check", "change", "share")
-LONG = {"creating.md": 180, "ids.md": 180, "anonymise.md": 130}  # whole jobs of their own
 
 
-def frontmatter(path):
-    head = path.read_text(encoding="utf-8").split("---\n")[1]
-    fields = dict(re.findall(r"^(\w+): (.+)$", head, re.M))
-    fields["version"] = re.search(r'^  version: "(.+)"$', head, re.M).group(1)
-    return fields
+def header_and_body(path):
+    """The header of a file as a dictionary, and the text below it."""
+    start, head, body = path.read_text(encoding="utf-8").split("---\n", 2)
+    assert not start, "the header comes first"
+    return yaml.safe_load(head), body
 
 
 def test_there_is_one_skill_with_four_categories():
@@ -27,16 +27,31 @@ def test_there_is_one_skill_with_four_categories():
     assert [p.name for p in SKILL.glob("*.md")] == ["SKILL.md"]
 
 
-def test_frontmatter():
-    fields = frontmatter(SKILL / "SKILL.md")
-    assert fields["name"] == SKILL.name
+@pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_every_file_has_the_same_format(path):
+    """SKILL.md as https://agentskills.io/specification asks. The guides have the same header, which says what the
+    file is about and when to read it, then a title and sections. The pitfalls are always the last one."""
+    fields, body = header_and_body(path)
+    main = path.name == "SKILL.md"
+    assert list(fields) == ["name", "description", *(["license", "compatibility", "metadata"] if main else [])]
+    assert fields["name"] == (path.parent if main else path).stem
     assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fields["name"]) and len(fields["name"]) <= 64
     assert 50 < len(fields["description"]) <= 1024 and not re.search(r"[<>]", fields["description"])
-    assert fields["license"] == "MIT"
+    assert ("Use for " if main else "Read ") in fields["description"], "says when"
+    text = re.sub(r"^( *)```.*?^\1```", "", body, flags=re.M | re.S)
+    titles, sections = re.findall(r"^# (.+)$", text, re.M), re.findall(r"^## (.+)$", text, re.M)
+    assert len(titles) == 1 and text.startswith(f"\n# {titles[0]}\n\n")
+    assert len(set(sections)) == len(sections) and "Pitfalls" not in sections[:-1]
+
+
+def test_skill_header():
+    fields, _ = header_and_body(SKILL / "SKILL.md")
+    assert fields["license"] == "MIT" and len(fields["compatibility"]) <= 500
+    assert all(isinstance(value, str) for value in fields["metadata"].values())
 
 
 def test_one_version_everywhere():
-    versions = {"SKILL.md": frontmatter(SKILL / "SKILL.md")["version"]}
+    versions = {"SKILL.md": header_and_body(SKILL / "SKILL.md")[0]["metadata"]["version"]}
     versions["plugin.json"] = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
     versions["CHANGELOG.md"] = re.search(
         r"^## (\d\S*)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M
@@ -51,29 +66,44 @@ def test_manifests():
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
-def test_guides_stay_short(path):
-    lines = len(path.read_text(encoding="utf-8").splitlines())
-    assert lines < (400 if path.name == "SKILL.md" else LONG.get(path.name, 100))
+def test_files_stay_short(path):
+    """An agent reads SKILL.md for every question. The format recommends fewer than 5,000 tokens for that, which
+    are about 12,500 characters of this text, and a table of contents for other files of more than 100 lines."""
+    _, body = header_and_body(path)
+    lines = len(body.splitlines())
+    if path.name == "SKILL.md":
+        assert len(body) < 12_500
+    else:
+        assert lines < 150 and (lines <= 100 or re.search("^Contents: ", body, re.M))
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_file_a_guide_mentions_exists(path):
     """An agent reads one guide after the other, so each name of a guide says in which folder it is."""
     text = path.read_text(encoding="utf-8")
-    for name in set(re.findall(r"`([\w/-]+\.md)`", text)):
+    for name in {*re.findall(r"`([\w/-]+\.md)`", text), *re.findall(r"[\w-]+/[\w-]+\.md\b", text)}:
         assert (SKILL / name).exists(), name
     for name in set(re.findall(r"\b(\w+\.py)\b", text)):
         assert (SKILL / "scripts" / name).exists(), name
 
 
-def test_every_guide_and_program_is_listed_in_the_skill():
-    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    assert not [p.name for p in GUIDES if p.name != "SKILL.md" and f"`{p.parent.name}/{p.name}`" not in text]
-    assert not [p.name for p in PROGRAMS if f"`scripts/{p.name}`" not in text]
+def test_skill_links_every_guide():
+    """Directly, because agents may read only the start of a file that another guide sends them to."""
+    links = re.findall(r"\]\(([^)]+)\)", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
+    assert sorted(links) == sorted(p.relative_to(SKILL).as_posix() for p in GUIDES if p.name != "SKILL.md")
 
 
-def test_readme_names_every_category():
+def test_a_guide_names_every_program():
+    text = "".join(path.read_text(encoding="utf-8") for path in GUIDES)
+    assert not [p.name for p in PROGRAMS if f"scripts/{p.name}" not in text]
+
+
+def test_readme_lists_every_guide():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
+    listed = re.findall(r"^\| \[([\w-]+)\]\(skills/ifc/([\w-]+/[\w-]+)\.md\) \| [^|]+ \| [^|]+ \|$", text, re.M)
+    guides = [p.relative_to(SKILL).with_suffix("").as_posix() for p in GUIDES if p.name != "SKILL.md"]
+    assert sorted(path for _, path in listed) == sorted(guides)
+    assert all(path.endswith(f"/{name}") for name, path in listed) and f"{len(guides)} sub-skills" in text
     assert not [name for name in CATEGORIES if f"**[{name.title()}](skills/ifc/{name})**" not in text]
 
 

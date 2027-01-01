@@ -1,35 +1,36 @@
+---
+name: georeferencing
+description: Where a building stands - map coordinates, rotation and north. Read before saying where a model is, before placing one on a map, and before combining models from several companies.
+---
+
 # Georeferencing
 
-Part of the `ifc` skill. Read this before saying where a building is, before
-placing a model on a map, and before combining models from several companies.
-
-**Where a file can say it**, from weak to strong:
+A file can say where the building is in several places, from weak to strong:
 
 | place | what it gives |
 |---|---|
 | Address on `IfcSite` or `IfcBuilding` | text only |
 | `IfcSite.RefLatitude`, `RefLongitude`, `RefElevation` | one point, no rotation; good for sun studies, not for surveying |
-| Placement of `IfcSite` | map coordinates put into the geometry; breaks precision in most programs |
+| Placement of `IfcSite` | map coordinates put into the geometry, which breaks precision in most programs |
 | `TrueNorth` on the geometric context | a direction only |
-| `IfcMapConversion` with `IfcProjectedCRS` (IFC4 and later) | origin, rotation, scale and coordinate system: the real thing |
-| `ePSet_MapConversion`, `ePSet_ProjectedCRS` on `IfcProject` (IFC2X3) | the same as property sets, by convention |
+| `IfcMapConversion` with `IfcProjectedCRS`; in IFC2X3 the property sets `ePSet_MapConversion` and `ePSet_ProjectedCRS` on `IfcProject` | origin, rotation, scale and coordinate system: the real thing |
 
 ## Reading
 
-`ifcopenshell.util.geolocation` reads both forms:
+`ifcopenshell.util.geolocation` reads the last row, in all schemas:
 
-- `get_helmert_transformation_parameters(model)` gives the origin, the rotation and the
-  scale, or `None` if there is no georeferencing.
-- `auto_xyz2enh(model, x, y, z)` takes project units and returns easting, northing
-  and height in map units. **Without georeferencing it returns the numbers you put
-  in, without a warning.**
-- `get_grid_north(model)` and `get_true_north(model)` return degrees, anticlockwise from
-  the model's y axis. The `angle` below has the opposite sign.
-- `dms2dd(*site.RefLatitude)` gives decimal degrees. In negative angles every part
-  is negative: `(-87, -38, -21, -839999)`.
+- `get_helmert_transformation_parameters(model)`: origin, rotation and scale, or `None`.
+- `auto_xyz2enh(model, x, y, z)`: takes project units, and returns easting, northing and
+  height in map units. **Without georeferencing it returns the numbers you put in, without a
+  warning.**
+- `get_grid_north(model)` and `get_true_north(model)`: degrees, anticlockwise from the
+  model's y axis. The `angle` below has the opposite sign.
+- `dms2dd(*site.RefLatitude)`: decimal degrees. In negative angles every part is negative:
+  `(-87, -38, -21, -839999)`.
 
-**Check before you believe it.** Turn the origin into a place name the user can
-confirm. With `pyproj` installed:
+**Check before you believe it.** Turn the origin into a place name that the user can
+confirm. With `pyproj`, where `always_xy=True` matters because many systems expect northing
+first:
 
 ```python
 import pyproj
@@ -38,24 +39,21 @@ to_degrees = pyproj.Transformer.from_crs(crs_name, "EPSG:4326", always_xy=True)
 longitude, latitude = to_degrees.transform(easting, northing)
 ```
 
-`always_xy=True` matters: without it many systems expect northing first.
-
 | what you see | what it usually is |
 |---|---|
-| `EPSG:3857` with easting and northing 0 | a placeholder the exporter wrote; the model is not georeferenced |
+| `EPSG:3857` with easting and northing 0 | a placeholder of the exporter: the model is not georeferenced |
 | Coordinates a thousand times too large | millimetres written as if they were metres, although `MapUnit` says metre |
-| Latitude and longitude far from the projected coordinates | the authoring tool's default city, for example Boston or Munich. Trust neither until the user confirms |
-| `Scale` missing in a millimetre file with metre coordinates | the scale should be 0.001 |
+| Latitude and longitude far from the projected coordinates | the default city of the authoring tool, such as Boston or Munich. Trust neither until the user confirms |
+| `Scale` missing in a millimetre file with metre coordinates | it should be 0.001 |
 | `MapUnit` missing | it works, but unit conversion goes wrong later |
 
-Report the coordinate system, the origin, the rotation, where that is, and what
-does not fit together.
+Report the coordinate system, the origin, the rotation, which place that is, and what does
+not fit together.
 
 ## Writing
 
-This is an edit: `change/editing.md` applies. Get the origin, the height, the rotation
-and the coordinate system from the user or a surveyor. Never estimate them from an
-address.
+This is an edit (`change/editing.md`). Origin, height, rotation and coordinate system come
+from the user or a surveyor. Never estimate them from an address.
 
 ```python
 import math
@@ -76,19 +74,17 @@ ifcopenshell.api.georeference.edit_georeferencing(
 ```
 
 - In IFC2X3 leave out `MapUnit`; the same calls write the property sets.
-- The code is for coordinate systems in metres. Some count in feet, as in the USA;
-  `pyproj.CRS(name).axis_info[0].unit_name` says so. Then `MapUnit` must be that foot,
-  and `Scale` the number of such feet in one project unit.
-- Keep the building near its own origin and let the map conversion place it. Do
-  not move the geometry to map coordinates: with numbers in the millions, viewers
-  start to jitter and thin parts disappear.
+- The code is for coordinate systems in metres. Some count in feet, as in the USA, and
+  `pyproj.CRS(name).axis_info[0].unit_name` says so. Then `MapUnit` must be that foot, and
+  `Scale` the number of such feet in one project unit.
+- Keep the building near its own origin and let the map conversion place it. With shapes at
+  map coordinates in the millions, viewers jitter and thin parts disappear.
 - Verify with a second known point, not with the origin you just typed in: compare
   `auto_xyz2enh` with the surveyor's value.
 
 ## Several models of one project
 
-They must share the same map conversion, or none. Compare them before any clash
-check: `scripts/compare.py` shows `map` and `true_north_degrees` for both files.
-Models that are offset by a round number, or turned by the same angle, were
-exported from different base points. Fix that in the authoring tools rather than in
-the IFC.
+They must share the same map conversion, or none. Compare them before any clash check:
+`scripts/compare.py` shows `map` and `true_north_degrees` of both files. Models that are
+offset by a round number, or turned by the same angle, were exported from different base
+points. Fix that in the authoring tools, not in the IFC.

@@ -77,7 +77,7 @@ def test_readme_names_every_category():
     assert not [name for name in CATEGORIES if f"**[{name.title()}](skills/ifc/{name})**" not in text]
 
 
-@pytest.mark.parametrize("name", ["README.md", "CONTRIBUTING.md", "CHANGELOG.md"])
+@pytest.mark.parametrize("name", ["README.md", "INSTALL.md", "CONTRIBUTING.md", "CHANGELOG.md"])
 def test_links_work_on_main(name):
     """tests/ and evals/ are only on the dev branch, so links to them need the full address."""
     links = re.findall(r'(?:\]\(|src="|srcset="|href=")([^)"#]+)', (ROOT / name).read_text(encoding="utf-8"))

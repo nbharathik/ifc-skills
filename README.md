@@ -8,7 +8,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2F6BFF" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/IfcOpenShell-0.8%20%7C%200.9-2F6BFF" alt="IfcOpenShell 0.8 and 0.9">
-  <a href="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml"><img src="https://github.com/nbharathik/ifc-skills/actions/workflows/test.yml/badge.svg?branch=dev" alt="Tests"></a>
 </p>
 
 Ask a coding agent about an `.ifc` file. This skill is a set of instructions and small
@@ -38,40 +37,35 @@ only the guide it needs.
 
 ## Install
 
-**1. IfcOpenShell.** You need Python 3.10 or newer. In a terminal, run this, with
-`python3` instead of `python` on macOS and Linux:
+**The easy way.** Copy this into your coding agent:
+
+```text
+Install IFC Skills for me by following this guide:
+https://raw.githubusercontent.com/nbharathik/ifc-skills/main/INSTALL.md
+Then tell me what I can ask about my IFC models.
+```
+
+**By hand.** First IfcOpenShell, with Python 3.10 or newer:
 
 ```bash
 python -m pip install "ifcopenshell>=0.8.4,<0.10"
 ```
 
-If pip answers `externally-managed-environment`, run `python3 -m venv .venv` and
-`source .venv/bin/activate` first, and start the agent from the same terminal. The
-agent will tell you when a job needs one more package.
-
-**2. The skill.** In Claude Code, it is a plugin:
+Then the skill, in Claude Code:
 
 ```bash
 claude plugin marketplace add nbharathik/ifc-skills
 claude plugin install ifc-skills@ifc-skills
 ```
 
-For other agents that can run shell commands, with Node.js installed:
+Or in Codex, Cursor and other agents:
 
 ```bash
 npx skills add nbharathik/ifc-skills
 ```
 
-Or copy the folder `skills/ifc` into the agent's skills folder. An agent that does not
-know skills needs a line in its instruction file, such as `AGENTS.md`, with the path to
-the copy: "For anything involving IFC files, read `skills/ifc/SKILL.md` and follow it."
-
-Then open a project that contains an `.ifc` file and ask. In Claude Code you can also call
-the skill by name: `/ifc-skills:ifc` if you installed the plugin, `/ifc` if you copied it.
-
-**To update**, run `claude plugin update ifc-skills@ifc-skills`, or `npx skills update`,
-or copy the folder again. Nothing updates by itself. Please update version 0.1.0: it
-could give wrong weights, areas and volumes.
+Then open a project with an `.ifc` file and ask. Updates and help with problems are in
+[INSTALL.md](INSTALL.md).
 
 ## Your model stays safe
 
@@ -87,18 +81,6 @@ read:
 ```bash
 python skills/ifc/scripts/compare.py old.ifc new.ifc
 ```
-
-## How it is tested
-
-Every IFC class, attribute, property, function and argument that a guide names is
-checked against IfcOpenShell. The code in the guides is run as printed, the programs are
-run on models with known answers, and most traps that a guide warns about have a test.
-This happens for IfcOpenShell 0.8.4, 0.8.5 and 0.9.0. The tests are on the
-[`dev` branch](https://github.com/nbharathik/ifc-skills/tree/dev/tests), so that you
-install only the skill.
-
-The tests check the skill, not what an agent makes of it. An agent can still be
-wrong, so look at the source it names.
 
 ## IFC Viewer in your editor
 

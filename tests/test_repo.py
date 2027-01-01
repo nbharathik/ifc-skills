@@ -38,9 +38,6 @@ def test_frontmatter():
 def test_one_version_everywhere():
     versions = {"SKILL.md": frontmatter(SKILL / "SKILL.md")["version"]}
     versions["plugin.json"] = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
-    versions["CITATION.cff"] = re.search(
-        r"^version: (\S+)$", (ROOT / "CITATION.cff").read_text(encoding="utf-8"), re.M
-    ).group(1)
     versions["CHANGELOG.md"] = re.search(
         r"^## (\d\S*)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M
     ).group(1)

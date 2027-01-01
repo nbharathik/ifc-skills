@@ -106,11 +106,8 @@ In VS Code or a compatible editor, install the [IFC Viewer extension](https://gi
 open the model, click **Agent** in the status bar, then **Connect to agent**. You can
 then select an element and ask about it.
 
-## Contributing, citing, license
+## Contributing and license
 
 To report a wrong answer or change something, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-If you use this in your research, please cite it. GitHub shows the reference under
-**Cite this repository**; it comes from [CITATION.cff](CITATION.cff).
 
 The license is [MIT](LICENSE).

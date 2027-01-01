@@ -39,8 +39,8 @@ Whether an agent gives better answers with the skill is a separate question;
 take the files straight from it.
 
 1. On `dev`, set the same version in `skills/ifc/SKILL.md` (`metadata.version`),
-   `.claude-plugin/plugin.json`, `CITATION.cff` and `CHANGELOG.md`, and the date in the
-   last two. A test checks that the versions match.
+   `.claude-plugin/plugin.json` and `CHANGELOG.md`, and the date in the changelog. A test
+   checks that the versions match.
 2. Look for changes that were made on `main` and never came to `dev`, because the next
    step undoes them. With the tag of the last release, this must print nothing:
 

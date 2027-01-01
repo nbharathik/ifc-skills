@@ -34,8 +34,8 @@ say so when the user asks about data protection law.
      the model, and pass what has to go as `--property`.
 
    Show the user the number of findings per group with one or two examples, and what
-   `you_decide` asks. Do not paste every name into the conversation. The printed report stops
-   at 40 values per list: read the room names in `findings.json`. That file is itself a list of
+   `you_decide` asks. Do not paste every name into the conversation. The printed report
+   shortens long lists: read the room names in `findings.json`. That file is itself a list of
    everything personal: leave it in `.ifc-skills/`, and delete it when the job is done.
 
 3. **Ask for the words that stand in no field**: the client's short name, the street, the
@@ -59,14 +59,15 @@ say so when the user asks about data protection law.
    - `result` says what is left to do. Exit code 0 only means that every name that was removed
      is gone. It says nothing about names that nobody looked for.
    - `still_present` must be empty. Otherwise add a `--term` or `--property` and clean again
-     from the original, with `--replace`.
+     from the original, with `--replace`. If it says `header.name`, the word is in the name of
+     the new file: choose another name.
    - `also_replaced_elsewhere` shows names that were replaced in other texts. If one is an
      ordinary word, as in the colour "Weiß" after a person called Weiß, clean again with
      `--term "Weiß=Weiß"`, which leaves it alone.
    - `inside_longer_words` shows words in which a removed name survives, such as a street named
      after a person. Names of fewer than four letters are not listed: search for them yourself.
    - `you_decide` is computed again from the new file: go through it once more.
-   - `before` and `after` must match.
+   - `before` and `after` must match. Only an IFC2X3 file loses the properties of its map sets.
 
 6. **Compare** both files with `scripts/compare.py`: only names, location and the texts you
    replaced may differ. With `--new-ids`, compare a copy that was cleaned without it.

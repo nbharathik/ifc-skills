@@ -1393,6 +1393,21 @@ def test_anonymise_can_keep_groups_and_change_ids():
     assert set(json.loads(pathlib.Path(report["ids_file"]).read_text())) == ids(before)
 
 
+def test_anonymise_counts_without_the_map_sets_and_finds_a_name_in_the_new_file_name():
+    """An IFC2X3 file holds its place on the map in two property sets, which are deleted as a whole."""
+    model, _ = build("IFC2X3")
+    sets = {"ePSet_MapConversion": {"Eastings": 1.0, "Northings": 2.0}, "ePSet_ProjectedCRS": {"Name": "EPSG:25832"}}
+    for name, values in sets.items():
+        pset = api.pset.add_pset(model, product=model.by_type("IfcProject")[0], name=name)
+        api.pset.edit_pset(model, pset=pset, properties=values)
+    source = save(model, "mapped.ifc")
+    report = program("anonymise").clean(source, str(TEMP / "mapped-clean.ifc"))
+    assert report["before"]["elements"] == report["after"]["elements"]
+    assert report["before"]["properties"] - report["after"]["properties"] == 3
+    report = program("anonymise").clean(source, str(TEMP / "Lindenhof.ifc"), terms=["Lindenhof=A"])
+    assert report["still_present"] == {"Lindenhof": ["header.name"]}
+
+
 def test_anonymise_on_the_command_line():
     source = secret_house("IFC4")
     tool = SKILL / "scripts/anonymise.py"

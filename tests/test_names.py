@@ -34,9 +34,10 @@ import ifcopenshell.util.shape_builder
 import ifcopenshell.validate
 
 PRODUCTS = {"IfcOpenShell", "IfcConvert", "IfcDiff", "IfcCSV", "IfcCsv", "IfcPatch", "IfcClash", "IfcTester"}
-MISTAKES = {"Pset_WallCommon.ThermalRating", "Pset_AgentAuthored"}
+MISTAKES = {"Pset_AgentAuthored"}
 OTHERS = {  # capitalised names that are no attributes, properties, recipes or parts of the library
     "BaseQuantities", "SearchText", "ThermalRating", "ZipFile", "XmlDateTime", "Body", "Model",
+    "FootPrint", "Box", "Annotation",
 }
 SCHEMAS = [ifcopenshell.ifcopenshell_wrapper.schema_by_name(s) for s in ("IFC2X3", "IFC4", "IFC4X3_ADD2")]
 # How the guides shorten module names, as introduced in SKILL.md or in the guide itself.

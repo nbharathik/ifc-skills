@@ -26,8 +26,8 @@ description: Totals of areas, volumes, lengths and weights, checked against the 
    - `from`, next to every total. A total from 5 of 9 walls is not the wall area.
    - Stored against measured. If they agree, quote the stored value and say it was checked.
      If they differ, give both.
-   - `notes`: elements without a shape, volume, area or length, and parts left out. No
-     total contains them, so say how many are missing.
+   - `notes`: elements without a shape, volume, area or length are in no total, so say how
+     many are missing. Parts that are left out are not missing: their whole is counted.
 
 3. **Report** value, unit, net or gross, source and coverage: "5,499 m² net wall area, from
    `Qto_WallBaseQuantities.NetSideArea` on 178 of 178 walls; measuring the shapes gives

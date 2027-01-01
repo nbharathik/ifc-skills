@@ -19,8 +19,8 @@ include=elements)`.
 - Roofs, stairs and curtain walls often have no shape of their own. Measure their parts, and
   the parts of those (`element_util.get_parts`). Some files have no `IfcRoof` at all, only
   slabs of type `ROOF`.
-- A height counts from the zero of the project, which is not the ground and not sea level.
-  Say so, or measure the ground too (sea level: `measure/georeferencing.md`).
+- A height counts from the zero of the project, which is often neither the ground nor sea
+  level. Say so, or measure the ground too (sea level: `measure/georeferencing.md`).
 
 ## The faster engine
 

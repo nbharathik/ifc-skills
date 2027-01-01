@@ -18,6 +18,7 @@ Work on `dev`, and open pull requests against `dev`. `main` changes only with a 
 | in `skills/ifc/` | what belongs there |
 |---|---|
 | `SKILL.md` | what most questions need. An agent loads it every time, so it stays under 5,000 tokens |
+| `essentials.md` | how IFC itself works, to explain a model or to find where it stores something |
 | `measure/`, `check/`, `change/`, `share/` | one guide for each job. An agent reads it only when it needs it |
 | `scripts/` | tested programs, where a mistake would go unnoticed |
 

@@ -16,6 +16,7 @@ from common import GUIDES, SKILL, TEMP, build, code_blocks, house_file, quiet
 import ifcopenshell
 import ifcopenshell.util.element as element_util
 import ifcopenshell.util.geolocation as geolocation
+import ifcopenshell.util.pset
 
 USED = set()
 
@@ -192,6 +193,10 @@ def test_georeferencing_writes(schema, unit):
 def test_ids_template():
     names = run(block("check/ids.md", "get_template"))["names"]
     assert names["FireRating"] == "IfcLabel" and names["ThermalTransmittance"] == "IfcThermalTransmittanceMeasure"
+    template = ifcopenshell.util.pset.get_template("IFC4").get_by_name("Qto_WallBaseQuantities")
+    kinds = {p.Name: (p.PrimaryMeasureType, p.TemplateType) for p in template.HasPropertyTemplates}
+    assert kinds["Length"] == (None, "Q_LENGTH") and kinds["NetSideArea"] == (None, "Q_AREA")
+    assert kinds["NetVolume"] == (None, "Q_VOLUME")
 
 
 def test_ids_file():

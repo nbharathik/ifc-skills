@@ -22,9 +22,10 @@ def header_and_body(path):
 
 
 def test_there_is_one_skill_with_four_categories():
+    """The general part is two files: SKILL.md, and essentials.md about IFC itself. All else is a sub-skill."""
     assert [p.name for p in SKILL.parent.iterdir()] == ["ifc"] and not list(SKILL.glob("*/SKILL.md"))
     assert {p.name for p in SKILL.iterdir() if p.is_dir()} == {*CATEGORIES, "scripts"}
-    assert [p.name for p in SKILL.glob("*.md")] == ["SKILL.md"]
+    assert {p.name for p in SKILL.glob("*.md")} == {"SKILL.md", "essentials.md"}
 
 
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
@@ -101,8 +102,9 @@ def test_a_guide_names_every_program():
 def test_readme_lists_every_guide():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     listed = re.findall(r"^\| \[([\w-]+)\]\(skills/ifc/([\w-]+/[\w-]+)\.md\) \| [^|]+ \| [^|]+ \|$", text, re.M)
-    guides = [p.relative_to(SKILL).with_suffix("").as_posix() for p in GUIDES if p.name != "SKILL.md"]
+    guides = [p.relative_to(SKILL).with_suffix("").as_posix() for p in GUIDES if p.parent != SKILL]
     assert sorted(path for _, path in listed) == sorted(guides)
+    assert all(f"](skills/ifc/{p.name})" in text for p in GUIDES if p.parent == SKILL), "the general part"
     assert all(path.endswith(f"/{name}") for name, path in listed) and f"{len(guides)} sub-skills" in text
     assert not [name for name in CATEGORIES if f"**[{name.title()}](skills/ifc/{name})**" not in text]
 

@@ -464,9 +464,13 @@ def test_shared_property_sets(schema):
     value = lambda: [element_util.get_pset(w, "Shared", "Code") for w in walls]
     pset = api.pset.add_pset(model, product=walls[0], name="Shared")
     api.pset.edit_pset(model, pset=pset, properties={"Code": "old"})
+    assert element_util.get_elements_by_pset(pset) == {walls[0]}
+    with pytest.raises(Exception, match="only element"):
+        api.pset.unshare_pset(model, products=[walls[0]], pset=pset)
     next(
         r for r in model.by_type("IfcRelDefinesByProperties") if r.RelatingPropertyDefinition == pset
     ).RelatedObjects = walls
+    assert element_util.get_elements_by_pset(pset) == set(walls)
     again = api.pset.add_pset(model, product=walls[0], name="Shared")
     assert again == pset, "add_pset returns the shared set"
     api.pset.edit_pset(model, pset=again, properties={"Code": "new"})
@@ -562,6 +566,33 @@ def test_moving_a_wall_leaves_its_doors_and_windows(along):
         move(item)
     report = change(path, model)
     assert not report["warnings"] and report["changed"] == 1 + len(fillings) == 3
+
+
+def test_moving_a_wall_of_a_real_export_takes_its_windows_along_but_not_every_hole():
+    """Revit and ArchiCAD place a window in its opening, and some holes on the storey."""
+    path, _ = house_file()
+    model = ifcopenshell.open(path)
+    wall = named(model, "Wall 1 South")
+    first, second = (r.RelatedOpeningElement for r in wall.HasOpenings)
+    window = first.HasFillings[0].RelatedBuildingElement
+    where = lambda item: placement_util.get_local_placement(item.ObjectPlacement)[:3, 3]
+    api.root.remove_product(model, product=second.HasFillings[0].RelatedBuildingElement)
+    for item, parent in ((window, first), (second, model.by_type("IfcBuildingStorey")[1])):
+        frame = np.linalg.inv(placement_util.get_local_placement(parent.ObjectPlacement))
+        local = frame @ placement_util.get_local_placement(item.ObjectPlacement)
+        item.ObjectPlacement = model.create_entity(
+            "IfcLocalPlacement", parent.ObjectPlacement,
+            model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(local[:3, 3].tolist())),
+        )
+    source = save(model, "exported.ifc")
+    before = [where(i) for i in (wall, window, first, second)]
+    matrix = np.array(placement_util.get_local_placement(wall.ObjectPlacement))
+    matrix[1, 3] -= 1000
+    api.geometry.edit_object_placement(
+        model, product=wall, matrix=matrix, is_si=False, should_transform_children=True
+    )
+    assert [round(float(b[1] - where(i)[1])) for b, i in zip(before, (wall, window, first, second))] == [1000] * 3 + [0]
+    assert change(source, model)["warnings"] == [], "nobody is told about the hole"
 
 
 def test_deleting_a_door_leaves_its_hole_and_deleting_a_wall_its_doors():

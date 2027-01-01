@@ -29,8 +29,8 @@ description: What changed between two versions of a model. Read before comparing
      `in opening of` means that a door or window has lost its wall.
    - `most_changed`: one fact that changed on hundreds of elements is almost always an
      export setting.
-   - `types`: a change on a type or storey is counted once, there. For a type,
-     `elements_affected` says how many elements it reaches.
+   - `types` counts new, deleted and changed types. A change on a type is counted once, there,
+     and `elements_affected` in `changed_types` says how many elements it reaches.
    - `not_compared`: pass this on if the user asks about those things.
 
 3. **Report first what a person would act on**: what is gone, new, moved or resized, by

@@ -17,11 +17,12 @@ description: Classes, property sets and properties of the IFC standard, and term
      `None` for an unknown name, and for every `Qto_*` name in IFC2X3, which has no standard
      quantity sets.
 
-2. **If the name is unknown, search.** Go through each file in
-   `ifcopenshell.util.pset.get_template(schema).templates`, its
+2. **If the name is unknown, search.** Read the other properties of the same set first:
+   `Pset_WallCommon` has no `ThermalRating`, but `ThermalTransmittance`. Then go through each
+   file in `ifcopenshell.util.pset.get_template(schema).templates`, its
    `by_type("IfcPropertySetTemplate")` and their `HasPropertyTemplates`. Compare letters and
    digits only, ignore case, and rank close names with `difflib`, those that share a word
-   first. `Pset_WallCommon.ThermalRating` should lead to `ThermalTransmittance`.
+   first.
 
 3. **Report** the meaning in prose with its `spec_url`, which is the full page of the
    standard. If the exact name does not exist, say so and list the closest real names. Never

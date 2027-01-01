@@ -40,7 +40,9 @@ standard allows, not what the file contains.
 
 bSDD, the buildingSMART Data Dictionary, has classifications and properties of many
 publishers. Ask the user before going online, and send only the search words, never model
-data. It needs no login:
+data. It needs no login, and its
+[documentation](https://app.swaggerhub.com/apis-docs/buildingSMART/Dictionaries/v1) has more
+calls than these two:
 
 - `GET https://api.bsdd.buildingsmart.org/api/TextSearch/v1?SearchText=<words>` returns
   `classes`, `properties` and `dictionaries`, each with `name`, `uri` and `dictionaryName`.

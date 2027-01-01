@@ -107,9 +107,9 @@ such as `ifcpatch==0.9.0` for 0.9.0 and 0.9.0.post1.
 active and selected in the viewer is what the user means by "this". Otherwise, if there are
 several `.ifc` files, ask.
 
-**Scripts.** Work in the folder `.ifc-skills/` of the project, with a `.gitignore` that
+**Scripts.** Work in `.ifc-skills/` in the project, and create it with a `.gitignore` that
 contains `*`. Save every script there, because quoted code after `python -c` triggers
-permission prompts, and start it with this header:
+permission prompts, and start it like this:
 
 ```python
 # prelude of every script

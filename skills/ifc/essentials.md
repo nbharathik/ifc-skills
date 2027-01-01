@@ -89,8 +89,9 @@ or `CLADDING`. `USERDEFINED` means that the kind is free text in `ObjectType`, o
 - **Units** are declared once, on the project: SI units with a prefix such as `MILLI`, or
   others such as feet. The `Name` of a unit is `METRE` even in a millimetre file, because the
   prefix is stored separately. A building 40,000 units long is in millimetres.
-- **Materials** are one material, a list, layers (walls, slabs), or from IFC4 on profiles
-  (beams, columns) and constituents (the frame and the glass of a window).
+- **Materials** are one `IfcMaterial`, an `IfcMaterialList`, layers (`IfcMaterialLayerSet`, for
+  walls and slabs), or from IFC4 on profiles (`IfcMaterialProfileSet`, for beams and columns)
+  and constituents (`IfcMaterialConstituentSet`, such as the frame and the glass of a window).
 - **Classification** gives an element a code of a system such as Uniclass or of bSDD, through
   an `IfcClassificationReference`, often with a web address in `Location`.
 
@@ -110,7 +111,7 @@ or `CLADDING`. `USERDEFINED` means that the kind is free text in `ObjectType`, o
 | Building services, joined at ports | `IfcDistributionSystem`, `IfcDistributionPort` (`measure/systems.md`) |
 | Groups of rooms or elements, independent of the storeys | `IfcZone`, `IfcGroup` |
 | Axes and 2D drawings, which are not physical things | `IfcGrid`, `IfcAnnotation` |
-| Time (4D) and money (5D) | `IfcTask`, `IfcCostSchedule` (`measure/time-and-cost.md`) |
+| Time (4D) and money (5D) | `IfcWorkSchedule`, `IfcTask`, `IfcCostSchedule` (`measure/time-and-cost.md`) |
 | Links to outside information | `IfcDocumentReference`, `IfcLibraryReference` |
 | Structural analysis, apart from the real beams | `IfcStructuralAnalysisModel` |
 | The line of a road or railway, in IFC4X3 | `IfcAlignment` |

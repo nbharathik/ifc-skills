@@ -20,6 +20,7 @@
   that it cannot read, and never writes over the model it reads.
 - It is still one skill, `ifc`. Its guides are sorted into `measure/`, `check/`,
   `change/` and `share/`.
+- `INSTALL.md`: a guide with which an agent can set up everything by itself.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 
 **Corrected**

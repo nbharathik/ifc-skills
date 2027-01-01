@@ -114,7 +114,8 @@ for example `python -m pip install "ifcpatch==0.9.0"` for IfcOpenShell 0.9.0 and
 
 **Setup.** This needs a shell, Python 3.10+ (`python3` on macOS and Linux) and
 IfcOpenShell 0.8.4 to 0.9. Check with
-`python -c "import ifcopenshell; print(ifcopenshell.version)"`. If that fails, ask the
+`python -c "import ifcopenshell; print(ifcopenshell.version)"`, and if that fails, with the
+Python of a `.venv` in the project. If that has it, use it for every script. Otherwise ask the
 user to run `python -m pip install "ifcopenshell>=0.8.4,<0.10"` and stop.
 
 **Which model.** If the IFC Viewer in the user's editor is connected, its active

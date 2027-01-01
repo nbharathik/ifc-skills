@@ -58,7 +58,7 @@ skill (in Claude Code `${CLAUDE_SKILL_DIR}`).
 | **Measure** | |
 | Counts, properties, materials | *Querying a model* below |
 | Total areas, volumes, lengths, weights | [takeoff](measure/takeoff.md) |
-| Shapes, with code of your own | [geometry](measure/geometry.md) |
+| Heights and shapes, with code of your own | [geometry](measure/geometry.md) |
 | Ducts, pipes, cables, systems | [systems](measure/systems.md) |
 | Location, map coordinates, north | [georeferencing](measure/georeferencing.md) |
 | Schedules (4D) and costs (5D) | [time and cost](measure/time-and-cost.md) |

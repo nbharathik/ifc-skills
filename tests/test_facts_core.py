@@ -141,6 +141,23 @@ late = iterate(lambda shape: shape); print(right == {{key: volume(shape) for key
     assert first == "True" and (later == ["True"]) != OLD, done.stderr
 
 
+@pytest.mark.parametrize("unit, factor", [("m", 1), ("mm", 1000)])
+def test_heights_of_get_element_functions_mix_units(unit, factor):
+    """They add the placement in project units to a shape that is in metres."""
+    model, _ = build(unit=unit)
+    wall, height = named(model, "Wall 1 South"), models.HEIGHT
+    world, local = ifcopenshell.geom.settings(), ifcopenshell.geom.settings()
+    world.set("use-world-coords", True)
+    shape, own = ifcopenshell.geom.create_shape(world, wall), ifcopenshell.geom.create_shape(local, wall)
+    top, bottom = shape_util.get_top_elevation(shape.geometry), shape_util.get_bottom_elevation(shape.geometry)
+    assert (bottom, top) == (pytest.approx(models.STOREY), pytest.approx(models.STOREY + height))
+    mixed = models.STOREY * factor
+    assert shape_util.get_element_top_elevation(wall, own.geometry) == pytest.approx(mixed + height)
+    assert shape_util.get_element_bottom_elevation(wall, own.geometry) == pytest.approx(mixed)
+    assert shape_util.get_element_vertices(wall, own.geometry)[:, 2].max() == pytest.approx(mixed + height)
+    assert shape_util.get_element_bbox_centroid(wall, own.geometry)[2] == pytest.approx(mixed + height / 2)
+
+
 def test_elements_need_their_model():
     """From 0.9 on, an element whose model is no longer in a variable cannot read what belongs to it."""
     path, _ = house_file()

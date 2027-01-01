@@ -137,7 +137,10 @@ python skills/ifc/scripts/compare.py old.ifc new.ifc
   change.
 - The model stays on your computer. What the agent reads from it goes to the provider of
   the agent, like everything else in the conversation.
-- The agent works in a `.ifc-skills/` folder in your project, which git ignores.
+- The agent works in a `.ifc-skills/` folder in your project, which git ignores. You can
+  delete it afterwards.
+- A large model stays in memory between two questions. Only your own computer can reach that
+  program, and it ends after 30 minutes without a question.
 
 ## IFC Viewer in your editor
 

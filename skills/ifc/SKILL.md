@@ -34,7 +34,7 @@ nothing (`check/names.md`).
 - **Edit only when the user asks for a change in this conversation.** "How many walls lack a
   fire rating?" is a question; "add F30 to them" is a request. When unsure, treat it as a
   question.
-- **Read `change/editing.md` before the first write.** In short: work on a copy, show what
+- **Read `change/editing.md` before you change a model.** In short: work on a copy, show what
   will change and wait for a yes, write through `ifcopenshell.api` and never into the text
   of the file, confirm every deletion, and prove the result with `scripts/compare.py`.
   Never call `model.write("x.ifczip")`: it can delete an `x.ifc` beside it.
@@ -70,7 +70,7 @@ skill (in Claude Code `${CLAUDE_SKILL_DIR}`).
 | Issues (BCF) | [issues](check/issues.md) |
 | Explain or find a class, property or bSDD term | [names](check/names.md) |
 | **Change** | |
-| Any change to data or shapes; also read before the next two | [editing](change/editing.md) |
+| Any change to an existing model: read this first | [editing](change/editing.md) |
 | New models, new geometry | [creating](change/creating.md) |
 | Clean, split, merge, shrink, other units or schema | [cleaning](change/cleaning.md) |
 | **Share** | |

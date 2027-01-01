@@ -1,6 +1,6 @@
 ---
 name: editing
-description: How to change a model without damaging it. Read the whole file before the first write to any model, also when you create, clean or import.
+description: How to change an existing model without damaging it. Read the whole file before the first change, also when you add geometry, clean or import.
 ---
 
 # Editing a model

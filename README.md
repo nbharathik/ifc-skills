@@ -57,12 +57,13 @@ Then open a project with an `.ifc` file and ask. Updates and help with problems 
 
 ## What is inside
 
-It is one skill, `ifc`, with a general part and 17 sub-skills.
+It is one skill, `ifc`, with a general part and 17 sub-skills. The agent reads the general
+part first, then the one sub-skill that your question needs, and then runs scripts on your
+file.
 
 ### The general skill
 
-The agent reads [`SKILL.md`](skills/ifc/SKILL.md) for every question about an IFC file. It
-holds what every job needs:
+[`SKILL.md`](skills/ifc/SKILL.md) holds what every job needs:
 
 - **Rules:** every number comes from a script that ran on your file. The answer says where it
   came from, in which unit, and how many elements it covers. What the file does not hold is
@@ -86,7 +87,7 @@ Which walls have no fire rating?
 
 ### The sub-skills
 
-Each one is a guide for one job. The agent opens only the one it needs.
+Each one is a guide for one kind of job:
 
 | sub-skill | what it does | ask, for example |
 |---|---|---|

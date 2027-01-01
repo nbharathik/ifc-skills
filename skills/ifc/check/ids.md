@@ -41,9 +41,10 @@ names = {p.Name: p.PrimaryMeasureType for p in template.HasPropertyTemplates}
 # names["FireRating"] == "IfcLabel", so dataType is "IFCLABEL"
 ```
 
-For quantities, `Q_LENGTH` means `IFCLENGTHMEASURE`, `Q_AREA` `IFCAREAMEASURE` and `Q_VOLUME`
-`IFCVOLUMEMEASURE`. IFC2X3 has no standard quantity sets. For quantities there, and for
-company properties, ask for a sample model and read the exact names and types from it.
+For quantities read `TemplateType` instead: `Q_LENGTH` means `IFCLENGTHMEASURE`, `Q_AREA`
+`IFCAREAMEASURE` and `Q_VOLUME` `IFCVOLUMEMEASURE`. IFC2X3 has no standard quantity sets. For
+quantities there, and for company properties, ask for a sample model and read the exact names
+and types from it.
 
 ## 3. Write
 

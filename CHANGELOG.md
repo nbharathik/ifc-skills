@@ -22,6 +22,8 @@
   `change/` and `share/`, and all files follow the
   [Agent Skills format](https://agentskills.io/specification). `SKILL.md`, which an agent
   reads for every question, is 40 % shorter than before.
+- `essentials.md` explains IFC itself. It now also says which names differ between the
+  schemas, where each link between objects is read, and how each kind of value comes back.
 - `INSTALL.md`: a guide with which an agent can set up everything by itself.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 

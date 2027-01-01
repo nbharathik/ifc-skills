@@ -1,6 +1,6 @@
 ---
 name: geometry
-description: Measuring shapes with code of your own. Read before writing code with ifcopenshell.geom. For areas and volumes run scripts/takeoff.py instead (measure/takeoff.md).
+description: Heights and other measures from the shapes, with code of your own. Read before writing code with ifcopenshell.geom. For areas and volumes run scripts/takeoff.py instead (measure/takeoff.md).
 ---
 
 # Measuring shapes
@@ -9,6 +9,18 @@ Set `use-world-coords`. Results are in metres, so do not scale them again.
 `ifcopenshell.util.shape` has `get_volume`, `get_area` and `get_bbox`. For more than a few
 elements use `ifcopenshell.geom.iterator(settings, model, multiprocessing.cpu_count(),
 include=elements)`.
+
+## Heights
+
+- `get_top_elevation(shape.geometry)` and `get_bottom_elevation(shape.geometry)` give the
+  highest and the lowest point. Do not use the functions of the same module that start with
+  `get_element_`: they add a position in project units to a shape in metres, and put the top
+  of a roof at 5,730 instead of 9.2 m.
+- Roofs, stairs and curtain walls often have no shape of their own. Measure their parts, and
+  the parts of those (`element_util.get_parts`). Some files have no `IfcRoof` at all, only
+  slabs of type `ROOF`.
+- A height counts from the zero of the project, which is often neither the ground nor sea
+  level. Say so, or measure the ground too (sea level: `measure/georeferencing.md`).
 
 ## The faster engine
 

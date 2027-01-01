@@ -77,10 +77,18 @@ file.
 - **Pitfalls:** what looks right and is not, such as a fire rating that only says
   "Fire Rating".
 
+[`essentials.md`](skills/ifc/essentials.md) explains IFC itself, and is read when that helps:
+
+- **Schemas and files:** IFC2X3, IFC4 and IFC4X3, and the names that differ between them.
+- **Structure:** how project, storeys, rooms, elements and types are linked.
+- **Content:** properties, quantities, units, materials, classification codes and shapes.
+- **Standards around it:** bSDD, IDS, BCF, MVD and COBie.
+
 For many questions this is enough:
 
 ```text
 Summarise model.ifc
+Explain how model.ifc is built up
 How many doors are on each storey?
 Which walls have no fire rating?
 ```
@@ -93,7 +101,7 @@ Each one is a guide for one kind of job:
 |---|---|---|
 | **[Measure](skills/ifc/measure)** | | |
 | [takeoff](skills/ifc/measure/takeoff.md) | adds up areas, volumes, lengths and weights, checked against the shapes | What is the net wall area per storey? |
-| [geometry](skills/ifc/measure/geometry.md) | measures heights and distances that the file does not store | How high is the top of the roof? |
+| [geometry](skills/ifc/measure/geometry.md) | measures heights and sizes that the file does not store | How high is the top of the roof? |
 | [systems](skills/ifc/measure/systems.md) | follows ducts, pipes and cables through their systems and connections | Which pipes have an open end? |
 | [georeferencing](skills/ifc/measure/georeferencing.md) | reads and sets map coordinates, rotation and north | Where on the map is this model? |
 | [time-and-cost](skills/ifc/measure/time-and-cost.md) | reads and writes construction schedules (4D) and costs (5D) | Which elements are built in week 26? |

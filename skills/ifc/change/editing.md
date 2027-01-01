@@ -46,19 +46,23 @@ If an apply run fails halfway, start again from the copy on disk.
 
 **The API** is called as `ifcopenshell.api.<module>.<action>(model, ...)`. Check the signature
 first, because it can change between releases. Used most: `pset.add_pset`, `pset.edit_pset`,
-`pset.add_qto`, `pset.edit_qto`, `attribute.edit_attributes`, `root.create_entity`,
-`root.remove_product`, `root.copy_class`, `spatial.assign_container`,
-`aggregate.assign_object`, `type.assign_type`, `material.assign_material`,
-`classification.add_reference` and `geometry.edit_object_placement`.
+`pset.remove_pset`, `pset.add_qto`, `pset.edit_qto`, `attribute.edit_attributes`,
+`root.create_entity`, `root.remove_product`, `root.copy_class`, `spatial.assign_container`,
+`aggregate.assign_object`, `type.assign_type`, `material.add_material`,
+`material.assign_material`, `classification.add_reference` and
+`geometry.edit_object_placement`. There are more modules, such as `project`, `context`,
+`unit`, `group`, `system`, `document`, `sequence`, `cost`, `georeference`, `structural`,
+`alignment`, `drawing` and `style`.
 
 ## Pitfalls
 
 **Data**
 
 - One property set can serve many elements, and editing it changes all of them.
-  `pset.add_pset` does not help: it returns the shared set. If some of them should stay as
-  they are, call `pset.unshare_pset(model, products=[...], pset=...)` first, then edit the
-  element's own copy.
+  `pset.add_pset` does not help: it returns the shared set. List who uses it with
+  `element_util.get_elements_by_pset(pset)`. If others do and should stay as they are, call
+  `pset.unshare_pset(model, products=[...], pset=...)` first, then edit the element's own
+  copy. The call fails if nobody else uses the set.
 - `attribute.edit_attributes` and `type.assign_type` can empty `PredefinedType` and
   `ObjectType`. To change only a name or a description, write `element.Name = "..."`.
 - `type.assign_type` leaves everything else as it was: the element's own values, often a
@@ -75,11 +79,13 @@ first, because it can change between releases. Used most: `pset.add_pset`, `pset
 **Shapes**
 
 - A new element needs a placement and a container, or no viewer shows it.
-- `geometry.edit_object_placement` moves a wall but not its doors and windows, often not even
-  with `should_transform_children=True`. Move each of them, and each opening that did not
-  come along, by the same distance; `compare.py` warns if one was left behind. It does not
-  warn about joined walls (`ConnectedTo`, `ConnectedFrom`), the rooms beside it and the roof,
-  which do not follow either: look at a plan, list the gaps, ask.
+- `geometry.edit_object_placement` moves a wall but not its doors and windows. With
+  `should_transform_children=True` they came along in every real export we tried, but not in
+  models built with IfcOpenShell, and a hole without a door may stay behind too. So look
+  where each door, window and opening is afterwards, and move only those that stayed.
+- Joined walls (`ConnectedTo`, `ConnectedFrom`), the rooms beside a wall and the roof never
+  follow it. `compare.py` warns only about doors and windows left behind: look at a plan,
+  list the gaps, ask.
 
 **Deleting**
 

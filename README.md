@@ -23,18 +23,6 @@ where each number comes from. For example:
 The numbers are real. The model is the architecture of the public
 [DigitalHub](https://github.com/RWTH-E3D/DigitalHub) project of RWTH Aachen, version 2.
 
-## What you can ask
-
-It is one skill, `ifc`, with guides and programs for four kinds of jobs. The agent reads
-only the guide it needs.
-
-| | jobs | for example |
-|---|---|---|
-| **[Measure](skills/ifc/measure)** | counts and properties, quantity takeoff, building services, location, schedules and costs | `Summarise model.ifc` <br> `What is the net wall area per storey?` |
-| **[Check](skills/ifc/check)** | missing data, validation, two versions, clashes, IDS rules, BCF issues | `Which walls have no fire rating?` <br> `What changed between v1.ifc and v2.ifc?` <br> `Which ducts run through walls without an opening?` <br> `Turn this room list into an IDS file and test it on model.ifc` |
-| **[Change](skills/ifc/change)** | edit data, build new models, clean, split and merge | `Add fire rating F30 to the external walls` <br> `Build a two-storey house, 10 x 8 m, with a gable roof` |
-| **[Share](skills/ifc/share)** | anonymise, export to Excel, show elements in the editor | `Make a copy of model.ifc that we can publish` <br> `Export a door schedule to Excel` |
-
 ## Install
 
 **The easy way.** Copy this into your coding agent:
@@ -67,6 +55,74 @@ npx skills add nbharathik/ifc-skills
 Then open a project with an `.ifc` file and ask. Updates and help with problems are in
 [INSTALL.md](INSTALL.md).
 
+## What is inside
+
+It is one skill, `ifc`, with a general part and 17 sub-skills. The agent reads the general
+part first, then the one sub-skill that your question needs, and then runs scripts on your
+file.
+
+### The general skill
+
+[`SKILL.md`](skills/ifc/SKILL.md) holds what every job needs:
+
+- **Rules:** every number comes from a script that ran on your file. The answer says where it
+  came from, in which unit, and how many elements it covers. What the file does not hold is
+  reported as missing, never guessed.
+- **Safety:** when a model may be changed, and what may leave your computer.
+- **Choice:** which sub-skill to read for which job.
+- **Setup:** how to find IfcOpenShell, run scripts, and hold a large model open between two
+  questions.
+- **Querying:** storeys, types, properties, quantities, units, materials, classification
+  codes, positions and pictures, in IFC2X3, IFC4 and IFC4X3.
+- **Pitfalls:** what looks right and is not, such as a fire rating that only says
+  "Fire Rating".
+
+For many questions this is enough:
+
+```text
+Summarise model.ifc
+How many doors are on each storey?
+Which walls have no fire rating?
+```
+
+### The sub-skills
+
+Each one is a guide for one kind of job:
+
+| sub-skill | what it does | ask, for example |
+|---|---|---|
+| **[Measure](skills/ifc/measure)** | | |
+| [takeoff](skills/ifc/measure/takeoff.md) | adds up areas, volumes, lengths and weights, checked against the shapes | What is the net wall area per storey? |
+| [geometry](skills/ifc/measure/geometry.md) | measures heights and distances that the file does not store | How high is the top of the roof? |
+| [systems](skills/ifc/measure/systems.md) | follows ducts, pipes and cables through their systems and connections | Which pipes have an open end? |
+| [georeferencing](skills/ifc/measure/georeferencing.md) | reads and sets map coordinates, rotation and north | Where on the map is this model? |
+| [time-and-cost](skills/ifc/measure/time-and-cost.md) | reads and writes construction schedules (4D) and costs (5D) | Which elements are built in week 26? |
+| **[Check](skills/ifc/check)** | | |
+| [validating](skills/ifc/check/validating.md) | tells if a file is usable, is valid IFC, and meets the rules of an IDS file | Is model.ifc complete and valid? |
+| [ids](skills/ifc/check/ids.md) | writes IDS files from plain words, and proves that every rule works | Turn this room list into an IDS file |
+| [comparing](skills/ifc/check/comparing.md) | lists what changed between two versions | What changed between v1.ifc and v2.ifc? |
+| [clashes](skills/ifc/check/clashes.md) | finds collisions and distances between elements | Which ducts run through walls without an opening? |
+| [issues](skills/ifc/check/issues.md) | reads and writes BCF issues | Which issues in review.bcfzip are still open? |
+| [names](skills/ifc/check/names.md) | explains IFC classes and properties, and searches bSDD | What does Pset_WallCommon.LoadBearing mean? |
+| **[Change](skills/ifc/change)** | | |
+| [editing](skills/ifc/change/editing.md) | changes data in a copy, and lists exactly what changed | Add fire rating F30 to the external walls |
+| [creating](skills/ifc/change/creating.md) | builds new models, and adds walls, doors or rooms to existing ones | Build a two-storey house, 10 x 8 m, with a gable roof |
+| [cleaning](skills/ifc/change/cleaning.md) | cleans, splits, merges and shrinks models, and changes units or schema | Split model.ifc into one file per storey |
+| **[Share](skills/ifc/share)** | | |
+| [anonymise](skills/ifc/share/anonymise.md) | removes names, addresses, coordinates and project data, with a proof | Make a copy of model.ifc that we can publish |
+| [exporting](skills/ifc/share/exporting.md) | writes lists to CSV and Excel, and puts edited lists back into the model | Export a door schedule to Excel |
+| [viewer](skills/ifc/share/viewer.md) | shows elements in the IFC Viewer of your editor, and knows what you selected | Highlight the external walls |
+
+### The programs
+
+Tested programs in [`scripts/`](skills/ifc/scripts) do the parts where a mistake would go
+unnoticed, such as comparing two versions. They also run without an agent, print JSON, and
+never change the model they read:
+
+```bash
+python skills/ifc/scripts/compare.py old.ifc new.ifc
+```
+
 ## Your model stays safe
 
 - A model is changed only when you ask for it: in a copy, and after you have approved the
@@ -74,13 +130,6 @@ Then open a project with an `.ifc` file and ask. Updates and help with problems 
 - The model stays on your computer. What the agent reads from it goes to the provider of
   the agent, like everything else in the conversation.
 - The agent works in a `.ifc-skills/` folder in your project, which git ignores.
-
-The programs also run without an agent. They print JSON and never change the model they
-read:
-
-```bash
-python skills/ifc/scripts/compare.py old.ifc new.ifc
-```
 
 ## IFC Viewer in your editor
 

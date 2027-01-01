@@ -19,7 +19,9 @@
 - Every program refuses a model that was cut off or in which IfcOpenShell reports lines
   that it cannot read, and never writes over the model it reads.
 - It is still one skill, `ifc`. Its guides are sorted into `measure/`, `check/`,
-  `change/` and `share/`.
+  `change/` and `share/`, and all files follow the
+  [Agent Skills format](https://agentskills.io/specification). `SKILL.md`, which an agent
+  reads for every question, is 40 % shorter than before.
 - `INSTALL.md`: a guide with which an agent can set up everything by itself.
 - Works with IfcOpenShell 0.8.4 to 0.9, and is tested with 0.8.4, 0.8.5 and 0.9.0.
 

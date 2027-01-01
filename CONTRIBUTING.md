@@ -13,40 +13,54 @@ see it.
 
 Work on `dev`, and open pull requests against `dev`. `main` changes only with a release.
 
-## Where things belong
+## The files of the skill
 
-| file | loaded |
+| in `skills/ifc/` | what belongs there |
 |---|---|
-| `skills/ifc/SKILL.md` | for every IFC question; keep it under 400 lines |
-| `skills/ifc/measure/` | for one job each: quantities, geometry, location, services, costs |
-| `skills/ifc/check/` | for one job each: versions, clashes, IDS, BCF |
-| `skills/ifc/change/` | for one job each: create, clean; `editing.md` before any change |
-| `skills/ifc/share/` | for one job each: anonymise, export, viewer |
-| `skills/ifc/scripts/ifcs.py` | copied into the user's project for fast mode |
+| `SKILL.md` | what most questions need. An agent loads it every time, so it stays under 5,000 tokens |
+| `measure/`, `check/`, `change/`, `share/` | one guide for each job. An agent reads it only when it needs it |
+| `scripts/` | tested programs, where a mistake would go unnoticed |
 
-Put material in `SKILL.md` only if most conversations need it; otherwise it belongs in a
-guide that `SKILL.md` points to. A new job becomes a guide in one of the four folders. Keep
-guides under 100 lines; only `creating.md`, `ids.md` and `anonymise.md` may be longer.
-In a guide, write names of other guides with their folder, such as `change/editing.md`.
+`SKILL.md` follows the [Agent Skills format](https://agentskills.io/specification). The
+guides have the same header, and all use one order:
 
-## Rules for the skill
+```markdown
+---
+name: takeoff
+description: What the guide is about. Read before ...
+---
 
-- Explain what to do and name the IfcOpenShell functions; agents write routine
-  code themselves. Add code only where it is hard to get right, and a program only
-  where a mistake would go unnoticed.
-- The safety rules for editing stay in `skills/ifc/SKILL.md` too, so they apply
-  even if the agent never opens `change/editing.md`.
-- Prefer general IFC knowledge that stays true across IfcOpenShell releases. If
-  something depends on the version, say which.
-- Every rule must keep answers honest: say where a number came from and out of
-  how many.
-- **Write down only what you have seen.** A warning about a library needs a test
-  that shows the problem.
+# Quantity takeoff
+
+## Steps
+
+## Pitfalls
+```
+
+- `name` is the name of the file. `description` says what the guide is about and when to
+  read it.
+- A job with a fixed order starts with its steps and the program to run. Topics such as
+  *Reading* and *Writing* follow, and pitfalls are always the last section.
+- `SKILL.md` links every guide, and `README.md` lists it as a sub-skill with an example. A
+  guide names another one with its folder, such as `change/editing.md`.
+- Keep a guide under 100 lines. A longer one needs a line with its contents.
+
+## Rules for the text
+
+- **Say everything once**, and leave out what an agent knows anyway. Only the safety rules
+  for editing are in `SKILL.md` too, so that they apply even if the agent never opens
+  `change/editing.md`.
+- **Write down only what you have seen.** A warning about a library needs a test that shows
+  the problem.
+- Explain what to do and name the IfcOpenShell functions. Add code only where it is hard to
+  get right. If something depends on the version, say which.
+- Every rule must keep answers honest: say where a number came from and out of how many.
 
 ## Before you open a pull request
 
 1. Run the tests, as described in
    [`tests/README.md`](https://github.com/nbharathik/ifc-skills/blob/dev/tests/README.md).
+   They also check the format.
 2. Ask a few real questions about an `.ifc` file, and check that the answers say where
    each number came from and out of how many. For Claude Code, run
    `claude --plugin-dir path/to/ifc-skills` in the folder with the model;

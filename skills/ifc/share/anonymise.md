@@ -1,113 +1,86 @@
-# Anonymising IFC models
+---
+name: anonymise
+description: Removing names, companies, addresses, coordinates and project data, with a proof that they are gone. Read before a model leaves the team, for example for publication, research, a support ticket, a tender or a training dataset.
+---
 
-Part of the `ifc` skill. Read this before a model leaves the team, for example for
-publication, research, a support ticket, a tender or a training dataset.
+# Anonymising a model
 
-**Be honest about the limit.** The shape itself can give a building away, and so can
-room names, a rare product or a logo. The program removes what can be found by field
-and by word, and lists what it is not sure about. It is not legal advice and no
-guarantee of anonymity; say that when the user asks about data protection law.
+**Be honest about the limit.** The shape itself can give a building away, and so can room
+names, a rare product or a logo. The program removes what can be found by field and by word,
+and lists what it is not sure about. That is not legal advice and no guarantee of anonymity:
+say so when the user asks about data protection law.
 
-Run `scripts/anonymise.py` from this skill's folder. It never changes the original.
+## Steps
 
-## 1. Ask two things
+1. **Ask two things.** Who gets the model, and what must still work? Partners who coordinate
+   need the location and the GlobalIds, a public dataset needs neither. And what is secret:
+   client, address, project name, product, or only the people?
 
-- **Who gets it, and what must still work?** Partners who coordinate need the
-  location and the GlobalIds. A public dataset needs neither.
-- **What is secret here?** Client, address, project name, product, or only the
-  people?
+2. **Scan.** The program writes a cleaned copy and never changes the original, so you do not
+   need `change/editing.md` here:
 
-## 2. Scan
+   ```text
+   python <skill folder>/scripts/anonymise.py scan model.ifc --out .ifc-skills/findings.json
+   ```
 
-```text
-python <skill folder>/scripts/anonymise.py scan model.ifc --out .ifc-skills/findings.json
-```
+   - `clean_removes` goes without further questions: people, organisations, addresses,
+     location, project names, and e-mail addresses, phone numbers and file paths in any text.
+     A removed name also goes wherever else it appears.
+   - `you_decide` needs a person: room names ("Office Dr. Weber"), descriptions, documents,
+     shapes at real map coordinates, and short names, postal codes and single words of a
+     longer name, which could damage the model if they were replaced everywhere.
+   - `names_of_other_text_properties` lists every other property that holds text. Nobody can
+     tell from a name such as Comments or Bemerkung what someone typed in: read the values in
+     the model, and pass what has to go as `--property`.
 
-Show the user a short summary: how many findings per group, with one or two
-examples, and the `you_decide` part. The printed report stops at 40 values per list:
-`different_values` is the real number, and `findings.json` has them all, so read the
-room names there. Do not paste every name into the conversation.
+   Show the user the number of findings per group with one or two examples, and what
+   `you_decide` asks. Do not paste every name into the conversation. The printed report stops
+   at 40 values per list: read the room names in `findings.json`. That file is itself a list of
+   everything personal: leave it in `.ifc-skills/`, and delete it when the job is done.
 
-`findings.json` is itself a list of everything personal. Keep it in `.ifc-skills/`,
-which the program sets up so that git ignores it, and delete it when the job is done.
+3. **Ask for the words that stand in no field**: the client's short name, the street, the
+   project code, the architect's initials in type names, and a name that is only in the file
+   name or in the description of the project.
 
-`clean_removes` goes away without further questions: people, organisations,
-addresses, location, project names, properties of the project, the site and the
-building that are called Client, Verfasser, Projektnummer and the like, and e-mail
-addresses, phone numbers and file paths in any text. A bridge, a road or a railway
-counts as a building. A removed name also goes wherever else it appears. A name that
-stands only in the description of the project or in the file name is not known to the
-program: pass it as `--term`. The software and the companies that only made it stay
-(`software_stays`).
+4. **Clean:**
 
-`you_decide` needs a person:
+   ```text
+   python <skill folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lindenhof=Building A" --property Client --new-ids
+   ```
 
-- properties of other elements with such names, also when they hold numbers, for
-  example `Rechtswert = 312700.25`
-- `parts of removed names in other texts`: short names, postal codes and single words
-  of a longer name. Replacing them everywhere could damage the model
-- room and zone names ("Office Dr. Weber"), descriptions, documents and schedules, web
-  addresses, numbers that look like a phone number
-- shapes that sit at real map coordinates
+   | option | effect |
+   |---|---|
+   | `--term "old=new"` | replaces a word everywhere, also inside longer texts; without `=` it becomes "removed". Repeat it |
+   | `--property NAME` | blanks every property with this name. Repeat it |
+   | `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts` |
+   | `--new-ids` | new GlobalIds, so nobody can match the elements by their id. Issues and schedules that refer to the old ones no longer fit. The element numbers that Revit writes into tags and names stay |
 
-`names_of_other_text_properties` lists every other property that holds text. The
-program knows German and English names only, and nobody can tell from the name what
-someone typed into Bemerkung or Comments. Look into those, and pass what has to go as
-`--property`.
+5. **Read the proof.**
+   - `result` says what is left to do. Exit code 0 only means that every name that was removed
+     is gone. It says nothing about names that nobody looked for.
+   - `still_present` must be empty. Otherwise add a `--term` or `--property` and clean again
+     from the original, with `--replace`.
+   - `also_replaced_elsewhere` shows names that were replaced in other texts. If one is an
+     ordinary word, as in the colour "Weiß" after a person called Weiß, clean again with
+     `--term "Weiß=Weiß"`, which leaves it alone.
+   - `inside_longer_words` shows words in which a removed name survives, such as a street named
+     after a person. Names of fewer than four letters are not listed: search for them yourself.
+   - `you_decide` is computed again from the new file: go through it once more.
+   - `before` and `after` must match.
 
-## 3. Clean
+6. **Compare** both files with `scripts/compare.py`: only names, location and the texts you
+   replaced may differ. With `--new-ids`, compare a copy that was cleaned without it.
 
-```text
-python <skill folder>/scripts/anonymise.py clean model.ifc shared.ifc --term "Lindenhof=Building A" --property Client --new-ids
-```
+7. **Before it is sent**, check the names of the file, the folder and the archive, and the
+   pictures that go with it. Linked files (textures, documents, other models) are not cleaned.
+   After `--new-ids`, a file ending in `.ids.json` next to the copy links the new ids to the
+   old ones: never send it along. It is the only way back, so ask the user whether to keep it.
 
-| option | effect |
-|---|---|
-| `--term "old=new"` | replaces a word everywhere, also inside longer texts; without `=` it becomes "removed". Repeat it |
-| `--property NAME` | blanks every property with this name. Repeat it |
-| `--keep a,b` | leaves groups alone: `people`, `organisations`, `addresses`, `location`, `project`, `texts`. The names of kept people, organisations and addresses are not replaced in other texts either. A person who is not kept also goes from a kept `project` |
-| `--new-ids` | new GlobalIds, so nobody can match the elements by their id, also where a program repeats the id in a name, a tag or a property. Issues and schedules that refer to the old ids no longer fit. The element numbers that Revit writes into tags and names stay |
+## Pitfalls
 
-Think of the words nobody put in a field: the client's short name, the street, the
-project code, the architect's initials in type names. Ask for them and pass each as
-a `--term`. `not_listed` in the report says what the program does not show you.
-
-## 4. Read the proof
-
-- `result` says in one sentence what is left to do. Exit code 0 only means that
-  `still_present` is empty: every name that was removed is gone. It says nothing about
-  names that nobody looked for.
-- If `still_present` is not empty, it says where each value was found; add a `--term`
-  or a `--property` and clean again from the original, with `--replace` to write over
-  the earlier copy.
-- `also_replaced_elsewhere` shows names that were replaced in other texts. If one of
-  them is an ordinary word, as in the colour "Weiß" after a person called Weiß, clean
-  again with `--term "Weiß=Weiß"`: the same word on both sides leaves it alone.
-- `inside_longer_words` shows the words in which a removed name survives, such as a
-  street named after a person. Pass each word that has to go as a `--term`. Names of
-  fewer than four letters are not listed: search the new file for them yourself.
-- `you_decide` is computed again from the new file. Go through it once more.
-- `before` and `after` must match.
-
-Then run `scripts/compare.py` on both files. Only names, location and
-the texts you replaced may differ. With `--new-ids`, compare a copy that was cleaned
-without it: what has a new name and a new id counts as deleted and added.
-
-## 5. Before it is sent
-
-- The file name often contains the project. So do the folder, the zip archive and
-  the pictures that go with it.
-- With `--new-ids`, a file ending in `.ids.json` next to the copy links the new ids to
-  the old ones. It undoes the anonymisation, so never send it along. It is also the
-  only way back to the old ids: ask the user whether to keep it, and where.
-- Linked files (textures, documents, other models) are not cleaned.
-- If the shapes sit at map coordinates, deleting the georeferencing does not hide
-  the place. Move the model to the origin first (`change/cleaning.md`) and
-  clean the result.
-
-## Things that do not work
-
-- **Searching or replacing in a text editor.** IFC writes "Müller" as
-  `M\X2\00FC\X0\ller`, so a search for the name finds nothing although it is there.
-- **IfcPatch `PurgeData`.** It deletes all properties, types and materials, and
-  leaves the author in the file header and the map coordinates in place.
+- If the shapes sit at map coordinates, deleting the georeferencing does not hide the place.
+  Move the model to the origin first (`change/cleaning.md`) and clean the result.
+- Do not search or replace in a text editor. IFC writes "Müller" as `M\X2\00FC\X0\ller`, so a
+  search for the name finds nothing although it is there.
+- Do not use `PurgeData` of IfcPatch. It deletes all properties, types and materials, and
+  leaves the author and the map coordinates in place.

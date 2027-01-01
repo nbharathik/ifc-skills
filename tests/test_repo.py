@@ -117,6 +117,13 @@ def test_links_work_on_main(name):
     assert not [link for link in local if link.startswith(("tests", "evals")) or not (ROOT / link).exists()]
 
 
+def test_update_has_both_commands():
+    """Without the first one, Claude Code says that the installed version is already the latest."""
+    text = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
+    both = ["claude plugin marketplace update ifc-skills", "claude plugin update ifc-skills@ifc-skills"]
+    assert re.findall(r"^ *(claude .+)$", text.split("\n## Update\n")[1], re.M) == both
+
+
 @pytest.mark.parametrize("path", GUIDES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_punctuation(path):
     assert not re.search("[\u2014\u00b7]", path.read_text(encoding="utf-8")), "no em dashes or middle dots"

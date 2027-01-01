@@ -60,7 +60,13 @@ with the real path: "For anything about IFC files, read `skills/ifc/SKILL.md` an
 
 Nothing updates by itself. Use the way you installed it:
 
-- Claude Code: `claude plugin update ifc-skills@ifc-skills`
+- Claude Code needs both commands. The second one alone finds nothing new:
+
+  ```bash
+  claude plugin marketplace update ifc-skills
+  claude plugin update ifc-skills@ifc-skills
+  ```
+
 - other agents: `npx skills update`
 - a copy: copy the folder again
 

@@ -1,73 +1,71 @@
 # Contributing
 
-Thanks for contributing.
+Thanks for contributing. If an agent got something wrong, open an issue: what you asked,
+what it answered, and what would have been right. Attach a model only if everyone may
+see it.
 
-The whole project is one skill, in [`skills/ifc/`](skills/ifc/SKILL.md):
+## Two branches
 
-| file | loaded |
+| branch | what it holds |
 |---|---|
-| `SKILL.md` | for every IFC question; keep it under about 500 lines |
-| `editing.md` | only before a change |
-| `viewer.md` | only when the IFC Viewer is connected |
-| `scripts/ifcs.py` | copied into the user's project for fast mode |
+| `main` | the skill, as people install it |
+| `dev` | the same, plus `tests/` and `evals/` |
 
-Put material in `SKILL.md` only if most conversations need it; otherwise it
-belongs in a file that `SKILL.md` points to.
+Work on `dev`, and open pull requests against `dev`. `main` changes only with a release.
 
-## Rules for the skill
+## The files of the skill
 
-- Explain what to do and name the IfcOpenShell functions; agents write routine
-  code themselves. Add code only where it is hard to get right. Today that is the
-  script header (`# prelude` in `SKILL.md`) and `scripts/ifcs.py`.
-- The safety rules for editing stay in `SKILL.md` too, so they apply even if the
-  agent never opens `editing.md`.
-- Prefer general IFC knowledge that stays true across IfcOpenShell releases.
-- Every rule must keep answers honest: say where a number came from and out of
-  how many.
-- Check that every function you name exists in the current IfcOpenShell.
-- Bump `metadata.version` in the file's header when you change it.
+| in `skills/ifc/` | what belongs there |
+|---|---|
+| `SKILL.md` | what most questions need. An agent loads it every time, so it stays under 5,000 tokens |
+| `essentials.md` | how IFC itself works, to explain a model or to find where it stores something |
+| `measure/`, `check/`, `change/`, `share/` | one guide for each job. An agent reads it only when it needs it |
+| `scripts/` | tested programs, where a mistake would go unnoticed |
 
-## Try it in dev mode
+`SKILL.md` follows the [Agent Skills format](https://agentskills.io/specification). The
+guides have the same header, and all use one order:
 
-Run Claude Code from a folder that holds an `.ifc` file (for example `dev/`),
-pointing at this repository:
+```markdown
+---
+name: takeoff
+description: What the guide is about. Read before ...
+---
 
-```
-claude --plugin-dir "C:\path\to\ifc-kit"
-```
+# Quantity takeoff
 
-Inside the session:
+## Steps
 
-- `/reload-plugins` picks up edits to the skill without restarting.
-- `/help` or `/skills` should list `ifc-skills:ifc`.
-- Ask an IFC question, or call it directly with `/ifc-skills:ifc`.
-- `claude plugin validate .` checks the manifests.
-
-To keep it always on, install it from GitHub once published:
-
-```
-/plugin marketplace add nbharathik/ifc-skills
-/plugin install ifc-skills@ifc-skills
+## Pitfalls
 ```
 
-Or from a local clone: `/plugin marketplace add C:\path\to\ifc-kit`.
+- `name` is the name of the file. `description` says what the guide is about and when to
+  read it.
+- A job with a fixed order starts with its steps and the program to run. Topics such as
+  *Reading* and *Writing* follow, and pitfalls are always the last section.
+- `SKILL.md` links every guide, and `README.md` lists it as a sub-skill with an example. A
+  guide names another one with its folder, such as `change/editing.md`.
+- Keep a guide under 100 lines. A longer one needs a line with its contents.
 
-## Check a change before opening a pull request
+## Rules for the text
 
-1. Load the skill in a test project next to an `.ifc` model, for example with
-   `claude --plugin-dir <path to this repository>`.
-2. If you changed code, run it: the prelude plus a small script in quick mode,
-   and `scripts/ifcs.py` with `open`, `exec` and `close`, both copied into the
-   project and run in place.
-3. Ask an agent a few real questions and check that the answers name their
-   method and denominator.
+- **Say everything once**, and leave out what an agent knows anyway. Only the safety rules
+  for editing are in `SKILL.md` too, so that they apply even if the agent never opens
+  `change/editing.md`.
+- **Write down only what you have seen.** A warning about a library needs a test that shows
+  the problem.
+- Explain what to do and name the IfcOpenShell functions. Add code only where it is hard to
+  get right. If something depends on the version, say which.
+- Every rule must keep answers honest: say where a number came from and out of how many.
 
-Never commit IFC models. They are ignored by git; keep private ones in `dev/`.
+## Before you open a pull request
 
-## Publishing a release
+1. Run the tests, as described in
+   [`tests/README.md`](https://github.com/nbharathik/ifc-skills/blob/dev/tests/README.md).
+   They also check the format.
+2. Ask a few real questions about an `.ifc` file, and check that the answers say where
+   each number came from and out of how many. For Claude Code, run
+   `claude --plugin-dir path/to/ifc-skills` in the folder with the model;
+   `/reload-plugins` picks up your edits.
 
-1. Set the same version in `skills/ifc/SKILL.md` (`metadata.version`) and
-   `.claude-plugin/plugin.json`.
-2. Run `claude plugin validate .`.
-3. Push to GitHub. `npx skills add` and the Claude Code plugin marketplace both
-   install straight from the repository, so there is nothing else to upload.
+Never commit IFC models. Git ignores them, and also a folder named `dev/`, where you can
+keep private ones.

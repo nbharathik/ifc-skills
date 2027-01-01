@@ -1,0 +1,94 @@
+name: tests
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays, to notice when a new IfcOpenShell changes something
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: IfcOpenShell ${{ matrix.ifcopenshell }}, Python ${{ matrix.python }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.ifcopenshell == 'newest' && github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.12"]
+        ifcopenshell: ["0.8.4.post1", "0.8.5", "0.9.0.post1", "newest"]
+        include:
+          - { os: ubuntu-latest, python: "3.10", ifcopenshell: "0.8.5" }
+          - { os: ubuntu-latest, python: "3.14", ifcopenshell: "0.9.0.post1" }
+          - { os: windows-latest, python: "3.12", ifcopenshell: "0.8.5" }
+          - { os: macos-latest, python: "3.12", ifcopenshell: "0.8.5" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+      - name: Get the tests from the dev branch, because main does not have them
+        run: test -d tests || { git fetch --depth 1 origin dev && git checkout FETCH_HEAD -- tests evals; }
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install IfcOpenShell and its tools in the same version
+        run: |
+          python -m pip install -r tests/requirements.txt
+          tools="ifcpatch ifccsv ifcdiff ifc5d ifctester bcf-client"
+          if [ "${{ matrix.ifcopenshell }}" = "newest" ]; then
+            python -m pip install --upgrade ifcopenshell $tools
+          else
+            version="${{ matrix.ifcopenshell }}"
+            python -m pip install "ifcopenshell==$version" $(for tool in $tools; do echo "$tool==${version%.post*}"; done)
+          fi
+      - run: python -m pytest tests
+
+  real-models:
+    name: Files from real software, IfcOpenShell ${{ matrix.ifcopenshell }}
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.ifcopenshell == 'newest' && github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ifcopenshell: ["0.8.5", "newest"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: dev
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install IfcOpenShell
+        run: |
+          python -m pip install -r tests/requirements.txt
+          version="${{ matrix.ifcopenshell }}"
+          if [ "$version" = "newest" ]; then
+            python -m pip install --upgrade ifcopenshell
+          else
+            python -m pip install "ifcopenshell==$version"
+          fi
+      - name: Download public models, each from a fixed commit
+        run: |
+          mkdir "$RUNNER_TEMP/models" && cd "$RUNNER_TEMP/models"
+          hub=https://raw.githubusercontent.com/RWTH-E3D/DigitalHub/36565d529b4dadeca625de2b793d7e16700171e9
+          revit=https://raw.githubusercontent.com/youshengCode/IfcSampleFiles/7e6927982d7e57b29409bb631ef93d6770ef0665
+          community=https://media.githubusercontent.com/media/buildingsmart-community/Community-Sample-Test-Files
+          ifc2x3="$community/9246c02f479e39f928ce11545f89c9b53023a932/IFC%202.3.0.1%20(IFC%202x3)"
+          curl --fail --silent --show-error --location --retry 3 --globoff --remote-name-all \
+            "$hub/Version_1/FM_ARC_DigitalHub_v1.ifc" "$hub/Version_1/FM_LFT_DigitalHub_v1.ifc" \
+            "$revit/Ifc4_Revit_STR.ifc" "$revit/Ifc2x3_Duplex_Architecture.ifc" \
+            "$ifc2x3/Medical-Dental%20Clinic/Clinic_Architectural.ifc" \
+            "$ifc2x3/Schependomlaan/Design%20model%20IFC/IFC%20Schependomlaan.ifc"
+          ls -l
+      - run: python -m pytest tests/test_real_models.py
+        env:
+          IFC_TEST_MODELS: ${{ runner.temp }}/models
